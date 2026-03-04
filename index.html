@@ -113,7 +113,7 @@ tr:hover{background:#f8f9ff}
 .modal .close{float:right;cursor:pointer;font-size:20px;color:var(--gray)}
 
 /* ── 导出页 ── */
-.export-grid{display:grid;grid-template-columns:1fr 1fr;gap:20px}
+.export-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:20px}
 .export-card{background:#fff;border-radius:var(--radius);padding:24px;box-shadow:var(--shadow);text-align:center}
 .export-card h3{color:var(--c1);margin-bottom:8px}
 .export-card p{font-size:12px;color:var(--gray);margin-bottom:16px}
@@ -125,9 +125,19 @@ tr:hover{background:#f8f9ff}
 /* 标签 */
 .tag{display:inline-block;padding:3px 10px;border-radius:12px;font-size:11px;font-weight:600}
 .tag-g{background:var(--gbg);color:var(--g)}.tag-r{background:var(--rbg);color:var(--r)}.tag-y{background:var(--ybg);color:var(--y)}
+@keyframes alertSlideIn{from{opacity:0;transform:translateX(30px)}to{opacity:1;transform:translateX(0)}}
+#filament-alerts{position:fixed;top:70px;right:20px;z-index:400;display:flex;flex-direction:column;gap:8px;width:290px}
+.f-alert{background:#fff;border-radius:12px;padding:12px 14px;box-shadow:0 4px 20px rgba(0,0,0,.18);animation:alertSlideIn .3s ease;transition:opacity .2s,transform .2s}
+.f-alert-head{display:flex;justify-content:space-between;align-items:flex-start;gap:8px}
+.f-alert-title{font-size:13px;font-weight:700;line-height:1.3}
+.f-alert-dismiss{border:none;background:none;cursor:pointer;font-size:20px;color:#aaa;line-height:1;flex-shrink:0;padding:0}
+.f-alert-dismiss:hover{color:#555}
+.f-alert-body{font-size:12px;color:#555;margin-top:5px}
+.f-alert-hint{font-size:11px;color:var(--gray);margin-top:3px}
 </style>
 </head>
 <body>
+<div id="filament-alerts"></div>
 
 <div class="sidebar">
   <div class="brand">3D打印管理<small>部门生产管理系统</small></div>
@@ -136,7 +146,10 @@ tr:hover{background:#f8f9ff}
     <a data-p="daily"><span class="icon">&#128221;</span>每日记录</a>
     <a data-p="machines"><span class="icon">&#9881;</span>机器状态</a>
     <a data-p="materials"><span class="icon">&#127912;</span>材料管理</a>
+    <a data-p="warehouse"><span class="icon">&#127970;</span>材料仓库</a>
+    <a data-p="schedule"><span class="icon">&#128197;</span>排期表</a>
     <a data-p="products"><span class="icon">&#128230;</span>产品库</a>
+    <a data-p="maintenance"><span class="icon">&#128295;</span>维修记录</a>
     <a data-p="report"><span class="icon">&#128200;</span>报表导出</a>
     <a data-p="settings"><span class="icon">&#9881;</span>设置</a>
   </nav>
@@ -148,14 +161,24 @@ tr:hover{background:#f8f9ff}
 <!-- ═══ 仪表盘 ═══ -->
 <div class="page active" id="pg-dashboard">
   <div class="page-title">仪表盘</div>
-  <div class="date-picker-bar">
+  <div class="date-picker-bar" style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
     <span style="font-weight:bold">查看周期：</span>
     <select id="dashPeriod" style="padding:6px 12px;border:1px solid var(--border);border-radius:8px">
       <option value="today">今天</option>
       <option value="month" selected>本月</option>
       <option value="year">本年</option>
+      <option value="custom-month">指定月份</option>
+      <option value="custom-year">指定年份</option>
+      <option value="custom-range">自定义范围</option>
       <option value="all">全部</option>
     </select>
+    <span id="dashCustomInputs" style="display:none">
+      <input type="month" id="dashMonth" style="padding:5px 10px;border:1px solid var(--border);border-radius:8px">
+      <select id="dashYear" style="padding:6px 12px;border:1px solid var(--border);border-radius:8px;display:none"></select>
+      <input type="date" id="dashFrom" style="padding:5px 10px;border:1px solid var(--border);border-radius:8px;display:none">
+      <span id="dashRangeSep" style="display:none"> ~ </span>
+      <input type="date" id="dashTo" style="padding:5px 10px;border:1px solid var(--border);border-radius:8px;display:none">
+    </span>
     <span id="dashRange" style="color:var(--gray);font-size:12px"></span>
   </div>
   <div class="kpi-grid" id="kpiGrid"></div>
@@ -178,6 +201,7 @@ tr:hover{background:#f8f9ff}
     <button class="btn btn-p btn-sm" onclick="loadDay()">加载</button>
     <button class="btn btn-g btn-sm" onclick="openAddRecord()">+ 添加记录</button>
     <span style="flex:1"></span>
+    <button class="btn btn-o btn-sm" onclick="rescanAllOffline()" title="重新搜索所有离线的FlashForge打印机IP">&#128269; 搜索离线设备</button>
     <button class="btn btn-o btn-sm" onclick="markDayOff()">标记为休息日</button>
   </div>
   <!-- 当天机器概览 -->
@@ -213,7 +237,11 @@ tr:hover{background:#f8f9ff}
   <div class="panel">
     <div class="panel-head">
       <h2>材料价格表</h2>
-      <button class="btn btn-p btn-sm" onclick="openAddMaterial()">+ 添加材料</button>
+      <div style="display:flex;gap:8px;align-items:center">
+        <input id="matSearch" type="text" placeholder="搜索名称/类型..." oninput="renderMaterials()"
+          style="padding:6px 12px;border:1px solid var(--border);border-radius:8px;width:200px;font-size:13px">
+        <button class="btn btn-p btn-sm" onclick="openAddMaterial()">+ 添加材料</button>
+      </div>
     </div>
     <div class="panel-body">
       <div class="tbl-wrap" id="matTable"></div>
@@ -233,6 +261,28 @@ tr:hover{background:#f8f9ff}
       </div>
     </div>
     <div class="tbl-wrap" id="prodTable"></div>
+  </div>
+</div>
+
+<!-- ═══ 维修记录 ═══ -->
+<div class="page" id="pg-maintenance">
+  <div class="page-title">设备维修记录</div>
+  <div class="panel">
+    <div class="panel-head">
+      <h2>维修费用记录</h2>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+        <label style="font-size:12px;color:var(--gray)">月份：</label>
+        <input type="month" id="maintFilterMonth" style="padding:6px 12px;border:1px solid var(--border);border-radius:8px" oninput="renderMaintenance()">
+        <select id="maintFilterMachine" style="padding:6px 12px;border:1px solid var(--border);border-radius:8px" onchange="renderMaintenance()">
+          <option value="">全部机台</option>
+        </select>
+        <button class="btn btn-p btn-sm" onclick="openAddMaintenance()">+ 添加维修记录</button>
+      </div>
+    </div>
+    <div class="panel-body">
+      <div id="maintSummary" style="margin-bottom:12px;padding:10px 16px;background:var(--rbg);border-radius:8px;font-size:13px;display:none"></div>
+      <div class="tbl-wrap" id="maintTable"></div>
+    </div>
   </div>
 </div>
 
@@ -258,6 +308,88 @@ tr:hover{background:#f8f9ff}
       </div>
       <button class="btn btn-g" onclick="exportYear()" style="margin-top:8px">导出年度报表</button>
     </div>
+    <div class="export-card">
+      <div class="big-icon">&#128203;</div>
+      <h3>自定义范围</h3>
+      <p>按任意起止日期导出财务明细、维修记录、机器统计</p>
+      <div class="form-row" style="justify-content:center;gap:6px;align-items:center;flex-wrap:wrap">
+        <input type="date" id="expFrom" style="padding:6px 10px;border:1px solid var(--border);border-radius:8px;font-size:13px">
+        <span style="color:var(--gray)">~</span>
+        <input type="date" id="expTo" style="padding:6px 10px;border:1px solid var(--border);border-radius:8px;font-size:13px">
+      </div>
+      <div id="expRangeInfo" style="font-size:12px;color:var(--gray);margin-top:6px;min-height:18px"></div>
+      <button class="btn btn-p" onclick="exportRange()" style="margin-top:8px;background:var(--p);border-color:var(--p)">导出自定义报表</button>
+    </div>
+  </div>
+</div>
+
+<!-- ═══ 材料仓库 ═══ -->
+<div class="page" id="pg-warehouse">
+  <div class="page-title">材料仓库</div>
+  <div class="kpi-grid" id="whKpi"></div>
+  <div class="panel">
+    <div class="panel-head">
+      <h2>库存总览</h2>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+        <input id="whSearch" type="text" placeholder="搜索材料..." oninput="renderWarehouse()"
+          style="padding:6px 12px;border:1px solid var(--border);border-radius:8px;width:180px;font-size:13px">
+        <select id="whFilter" onchange="renderWarehouse()" style="padding:6px 12px;border:1px solid var(--border);border-radius:8px">
+          <option value="">全部状态</option>
+          <option value="low">低库存</option>
+          <option value="out">缺货</option>
+          <option value="ok">充足</option>
+        </select>
+        <button class="btn btn-g btn-sm" onclick="openStockIn()">+ 入库</button>
+      </div>
+    </div>
+    <div class="tbl-wrap" id="whTable"></div>
+  </div>
+  <div class="panel">
+    <div class="panel-head">
+      <h2>入库记录</h2>
+      <div style="display:flex;gap:8px;align-items:center">
+        <input type="month" id="whLogMonth" style="padding:6px 12px;border:1px solid var(--border);border-radius:8px" oninput="renderWarehouse()">
+      </div>
+    </div>
+    <div class="tbl-wrap" id="whLogTable"></div>
+  </div>
+</div>
+
+<!-- ═══ 排期表 ═══ -->
+<div class="page" id="pg-schedule">
+  <div class="page-title">排期表</div>
+  <div class="date-picker-bar" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:12px">
+    <span style="font-weight:bold;font-size:13px">筛选：</span>
+    <input type="date" id="schedFrom" style="padding:6px 10px;border:1px solid var(--border);border-radius:8px" onchange="renderSchedule()">
+    <span style="color:var(--gray)">~</span>
+    <input type="date" id="schedTo" style="padding:6px 10px;border:1px solid var(--border);border-radius:8px" onchange="renderSchedule()">
+    <select id="schedStatusFilter" style="padding:6px 10px;border:1px solid var(--border);border-radius:8px" onchange="renderSchedule()">
+      <option value="">全部状态</option>
+      <option value="pending">待生产</option>
+      <option value="printing">打印中</option>
+      <option value="done">已完成</option>
+      <option value="cancelled">已取消</option>
+    </select>
+    <select id="schedMatFilter" style="padding:6px 10px;border:1px solid var(--border);border-radius:8px" onchange="renderSchedule()">
+      <option value="">全部材料</option>
+    </select>
+    <span style="flex:1"></span>
+    <button class="btn btn-g btn-sm" onclick="openAddSchedule()">+ 添加排期</button>
+  </div>
+  <div class="kpi-grid" id="schedKpi"></div>
+  <div class="panel">
+    <div class="panel-head">
+      <h2>材料用量预算</h2>
+      <div style="font-size:12px;color:var(--gray)">待生产排期所需材料 vs 当前库存</div>
+    </div>
+    <div class="tbl-wrap" id="schedBudgetTable"></div>
+  </div>
+  <div class="panel">
+    <div class="panel-head">
+      <h2>排期明细</h2>
+      <div id="schedSummary" style="font-size:12px;color:var(--gray)"></div>
+    </div>
+    <div class="tbl-wrap" id="schedTable"></div>
   </div>
 </div>
 
@@ -269,8 +401,8 @@ tr:hover{background:#f8f9ff}
     <div class="panel-body">
       <div class="form-row">
         <div class="form-group"><label>机器数量</label><input type="number" id="sMachines" min="1" max="50"></div>
-        <div class="form-group"><label>每台机器日电费(元)</label><input type="number" id="sElec" step="0.1"></div>
-        <div class="form-group"><label>每日人工费用(元)</label><input type="number" id="sLabor" step="1"></div>
+        <div class="form-group"><label>每台机器日电费(元/12h)</label><input type="number" id="sElec" step="0.1"></div>
+        <div class="form-group"><label>每日人工费用(元/12h)</label><input type="number" id="sLabor" step="1"></div>
         <div class="form-group"><label>材料损耗系数</label><input type="number" id="sLoss" step="0.01" min="1"></div>
         <div class="form-group"><label>利润率(%)</label><input type="number" id="sProfit" step="1" min="0"></div>
       </div>
@@ -321,10 +453,16 @@ tr:hover{background:#f8f9ff}
   <div id="runFields">
     <div class="form-row">
       <div class="form-group" style="position:relative"><label>产品</label>
-        <input type="text" id="rProductSearch" placeholder="搜索产品..." autocomplete="off"
-          oninput="filterProductList()" onfocus="showProductList()" style="width:100%">
+        <input type="text" id="rProductSearch" placeholder="点击选择或搜索产品..." autocomplete="off" readonly
+          onclick="openProductDropdown()" style="width:100%;cursor:pointer;background:#fff">
         <input type="hidden" id="rProduct">
-        <div id="rProductDropdown" style="display:none;position:absolute;left:0;right:0;top:100%;z-index:999;background:#fff;border:1px solid var(--border);border-radius:8px;max-height:220px;overflow-y:auto;box-shadow:var(--shadow)"></div>
+        <div id="rProductDropdown" style="display:none;position:absolute;left:0;right:0;top:100%;z-index:999;background:#fff;border:1px solid var(--border);border-radius:8px;box-shadow:var(--shadow)">
+          <div style="padding:6px 8px;border-bottom:1px solid var(--border)">
+            <input type="text" id="rProductFilter" placeholder="搜索产品名称..." autocomplete="off"
+              oninput="filterProductList()" style="width:100%;padding:5px 8px;border:1px solid var(--border);border-radius:6px;font-size:13px;box-sizing:border-box">
+          </div>
+          <div id="rProductList" style="max-height:200px;overflow-y:auto"></div>
+        </div>
       </div>
       <div class="form-group" id="rCustomNameWrap" style="display:none"><label>产品名称</label><input type="text" id="rCustomName"></div>
     </div>
@@ -336,6 +474,10 @@ tr:hover{background:#f8f9ff}
     <div class="form-row">
       <div class="form-group"><label>打印耗时(h)</label><input type="number" id="rTime" step="0.1"></div>
       <div class="form-group"><label>报价/售价(元)</label><input type="number" id="rPrice" step="0.01"></div>
+    </div>
+    <div id="rCalcInfo" style="margin-top:4px;padding:8px 12px;background:#f0f7ff;border-radius:6px;font-size:12px;color:#555;display:none">
+      <span style="font-weight:bold;color:var(--c1)">自动估算：</span>
+      <span id="rCalcDetail"></span>
     </div>
   </div>
   <div class="form-row"><div class="form-group" style="flex:1"><label>备注</label><input type="text" id="rRemark" style="width:100%"></div></div>
@@ -379,9 +521,149 @@ tr:hover{background:#f8f9ff}
     <div class="form-group"><label>默认耗时(h)</label><input type="number" id="pTime" step="0.1"></div>
     <div class="form-group"><label>默认报价(元)</label><input type="number" id="pPrice" step="0.01"></div>
   </div>
+  <div id="pCalcInfo" style="margin-top:8px;padding:8px 12px;background:#f0f7ff;border-radius:6px;font-size:12px;color:#555;display:none">
+    <span style="font-weight:bold;color:var(--c1)">自动估算：</span>
+    <span id="pCalcDetail"></span>
+  </div>
   <div style="margin-top:16px;text-align:right">
     <button class="btn btn-o" onclick="closeModal('modalProduct')">取消</button>
     <button class="btn btn-p" onclick="saveProduct()" style="margin-left:8px">保存</button>
+  </div>
+</div>
+</div>
+
+<!-- ═══ 模态框：维修记录 ═══ -->
+<div class="modal-bg" id="modalMaintenance">
+<div class="modal" style="width:480px">
+  <span class="close" onclick="closeModal('modalMaintenance')">&times;</span>
+  <h3 id="modalMaintTitle">添加维修记录</h3>
+  <div class="form-row">
+    <div class="form-group"><label>日期</label><input type="date" id="maintDate" style="min-width:140px"></div>
+    <div class="form-group"><label>机台</label>
+      <select id="maintMachine" style="min-width:140px">
+        <option value="0">全部/不限</option>
+      </select>
+    </div>
+  </div>
+  <div class="form-row">
+    <div class="form-group"><label>维修类型</label>
+      <select id="maintType">
+        <option>日常维护</option>
+        <option>零件更换</option>
+        <option>故障维修</option>
+        <option>软件调试</option>
+        <option>耗材采购</option>
+        <option>其他</option>
+      </select>
+    </div>
+    <div class="form-group"><label>费用(元)</label><input type="number" id="maintCost" step="0.01" min="0" placeholder="0.00" style="min-width:120px"></div>
+  </div>
+  <div class="form-row">
+    <div class="form-group" style="flex:1"><label>维修描述</label><input type="text" id="maintDesc" style="width:100%" placeholder="如：更换喷嘴、清洁送料机构..."></div>
+  </div>
+  <div class="form-row">
+    <div class="form-group" style="flex:1"><label>服务商/维修人</label><input type="text" id="maintVendor" style="width:100%" placeholder="厂家售后/自维修..."></div>
+  </div>
+  <div class="form-row">
+    <div class="form-group" style="flex:1"><label>备注</label><input type="text" id="maintRemark" style="width:100%"></div>
+  </div>
+  <div style="margin-top:16px;text-align:right">
+    <button class="btn btn-o" onclick="closeModal('modalMaintenance')">取消</button>
+    <button class="btn btn-p" onclick="saveMaintenance()" style="margin-left:8px">保存</button>
+  </div>
+</div>
+</div>
+
+<!-- ═══ 模态框：入库 ═══ -->
+<div class="modal-bg" id="modalStockIn">
+<div class="modal" style="width:460px">
+  <span class="close" onclick="closeModal('modalStockIn')">&times;</span>
+  <h3>材料入库</h3>
+  <div class="form-row">
+    <div class="form-group" style="flex:1"><label>材料</label><select id="siMaterial" style="width:100%" onchange="autoFillStockCost()"></select></div>
+  </div>
+  <div class="form-row">
+    <div class="form-group"><label>入库重量(kg)</label><input type="number" id="siAmount" step="0.1" min="0.1" placeholder="如: 1" oninput="autoFillStockCost()"></div>
+    <div class="form-group"><label>采购费用(元)</label><input type="number" id="siCost" step="0.01" min="0" placeholder="0.00"></div>
+  </div>
+  <div class="form-row">
+    <div class="form-group" style="flex:1"><label>供应商</label><input type="text" id="siVendor" style="width:100%" placeholder="如: 拼多多"></div>
+  </div>
+  <div class="form-row">
+    <div class="form-group" style="flex:1"><label>备注</label><input type="text" id="siRemark" style="width:100%"></div>
+  </div>
+  <div style="margin-top:16px;text-align:right">
+    <button class="btn btn-o" onclick="closeModal('modalStockIn')">取消</button>
+    <button class="btn btn-g" onclick="saveStockIn()" style="margin-left:8px">确认入库</button>
+  </div>
+</div>
+</div>
+
+<!-- ═══ 模态框：库存调整 ═══ -->
+<div class="modal-bg" id="modalStockAdjust">
+<div class="modal" style="width:400px">
+  <span class="close" onclick="closeModal('modalStockAdjust')">&times;</span>
+  <h3 id="adjTitle">库存调整</h3>
+  <input type="hidden" id="adjMaterial">
+  <div class="form-row">
+    <div class="form-group"><label>当前库存(g)</label><input type="number" id="adjCurrent" readonly style="background:#f1f3f4"></div>
+    <div class="form-group"><label>调整为(g)</label><input type="number" id="adjNew" step="1" min="0"></div>
+  </div>
+  <div class="form-row">
+    <div class="form-group" style="flex:1"><label>调整原因</label><input type="text" id="adjReason" style="width:100%" placeholder="如: 盘点修正、报废"></div>
+  </div>
+  <div style="margin-top:16px;text-align:right">
+    <button class="btn btn-o" onclick="closeModal('modalStockAdjust')">取消</button>
+    <button class="btn btn-p" onclick="saveStockAdjust()" style="margin-left:8px">确认调整</button>
+  </div>
+</div>
+</div>
+
+<!-- ═══ 模态框：排期 ═══ -->
+<div class="modal-bg" id="modalSched">
+<div class="modal" style="width:560px">
+  <span class="close" onclick="closeModal('modalSched')">&times;</span>
+  <h3 id="modalSchedTitle">添加排期</h3>
+  <div class="form-row">
+    <div class="form-group"><label>计划日期</label><input type="date" id="schDate"></div>
+    <div class="form-group"><label>优先级</label>
+      <select id="schPriority">
+        <option value="high">紧急</option>
+        <option value="normal" selected>普通</option>
+        <option value="low">低</option>
+      </select>
+    </div>
+    <div class="form-group"><label>状态</label>
+      <select id="schStatus">
+        <option value="pending">待生产</option>
+        <option value="printing">打印中</option>
+        <option value="done">已完成</option>
+        <option value="cancelled">已取消</option>
+      </select>
+    </div>
+  </div>
+  <div class="form-row">
+    <div class="form-group" style="flex:1;position:relative"><label>产品(搜索选择)</label>
+      <input type="text" id="schProductSearch" style="width:100%" placeholder="输入关键字搜索产品..." autocomplete="off" oninput="filterSchedProducts()" onfocus="filterSchedProducts()">
+      <div id="schProductDropdown" style="display:none;position:absolute;left:0;right:0;top:100%;background:#fff;border:1px solid var(--border);border-radius:8px;max-height:200px;overflow-y:auto;z-index:10;box-shadow:0 4px 12px rgba(0,0,0,.15)"></div>
+      <input type="hidden" id="schProductSelect" value="">
+    </div>
+  </div>
+  <div class="form-row">
+    <div class="form-group" style="flex:1"><label>产品名称</label><input type="text" id="schProductName" style="width:100%" placeholder="产品名称"></div>
+  </div>
+  <div class="form-row">
+    <div class="form-group"><label>材料</label><select id="schMaterial"></select></div>
+    <div class="form-group"><label>单件料重(g)</label><input type="number" id="schWeight" step="0.1" min="0"></div>
+    <div class="form-group"><label>数量</label><input type="number" id="schQty" value="1" min="1"></div>
+  </div>
+  <div class="form-row">
+    <div class="form-group"><label>指定机台</label><select id="schMachine"><option value="0">不指定</option></select></div>
+    <div class="form-group" style="flex:1"><label>备注</label><input type="text" id="schRemark" style="width:100%"></div>
+  </div>
+  <div style="margin-top:16px;text-align:right">
+    <button class="btn btn-o" onclick="closeModal('modalSched')">取消</button>
+    <button class="btn btn-p" onclick="saveSchedule()" style="margin-left:8px">保存</button>
   </div>
 </div>
 </div>
@@ -390,13 +672,14 @@ tr:hover{background:#f8f9ff}
 // ═══════════════════════════════════════════════════════
 // 数据层 - 服务器同步 (多人协作)
 // ═══════════════════════════════════════════════════════
-let _syncTimer=null, _serverVer=0;
+let _syncTimer=null, _serverVer=0, _dirty=false;
 
 async function pushNow(){
   try{
-    const res=await fetch('/api/data',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({settings:S,materials,products,records})});
+    const res=await fetch('/api/data',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({settings:S,materials,products,records,maintenance,inventory,stockInLogs,schedules})});
     const r=await res.json();
     if(r.version) _serverVer=r.version;
+    _dirty=false;
     updateSyncUI('ok');
   }catch(e){ updateSyncUI('err'); console.error('保存失败:',e); }
 }
@@ -447,15 +730,24 @@ let materials = [
 ];
 let products = [];
 let records = {};
+let maintenance = [];
+let nextMaintId = 1;
+let inventory = {};
+let stockInLogs = [];
+let nextStockInId = 1;
+let schedules = [];
+let nextSchedId = 1;
+let editingSchedId = -1;
 
 let nextMatId = materials.length ? Math.max(...materials.map(m=>m.id))+1 : 1;
 let nextProdId = products.length ? Math.max(...products.map(p=>p.id))+1 : 1;
 let editingRecIdx = -1;
 
 function saveAll(){
+  _dirty=true;
   clearTimeout(_syncTimer);
   updateSyncUI('saving');
-  _syncTimer = setTimeout(pushNow, 500);
+  _syncTimer = setTimeout(pushNow, 500); // 500ms 防抖，防止多人同时编辑时频繁写入
 }
 
 // ═══════════════════════════════════════════════════════
@@ -472,6 +764,9 @@ document.querySelectorAll('#nav a').forEach(a=>{
     if(a.dataset.p==='machines') renderMachinePage();
     if(a.dataset.p==='materials') renderMaterials();
     if(a.dataset.p==='products') renderProducts();
+    if(a.dataset.p==='maintenance') renderMaintenance();
+    if(a.dataset.p==='warehouse') renderWarehouse();
+    if(a.dataset.p==='schedule') renderSchedule();
     if(a.dataset.p==='report') setupReport();
     if(a.dataset.p==='settings') loadSettings();
   });
@@ -483,15 +778,25 @@ function closeModal(id){document.getElementById(id).classList.remove('show')}
 // ═══════════════════════════════════════════════════════
 // 工具
 // ═══════════════════════════════════════════════════════
-function today(){ return new Date().toISOString().slice(0,10) }
+function today(){ const d=new Date(); return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'); }
 function fmt(v,d=2){ return v==null||isNaN(v)?'-':Number(v).toFixed(d) }
 function fmtM(v){ return v==null||isNaN(v)?'-':Number(v).toLocaleString('zh-CN',{minimumFractionDigits:2,maximumFractionDigits:2}) }
 function fmtP(v){ return v==null||isNaN(v)?'-':(Number(v)*100).toFixed(1)+'%' }
+function escHtml(s){ return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
 
 function calcMaterialCost(materialName, weightG){
   const mat = materials.find(m=>m.name===materialName);
   if(!mat||!weightG) return 0;
   return (weightG * S.lossRate * mat.priceKg) / 1000;
+}
+
+// 根据材料、料重、耗时自动计算单件报价（按12小时工作制摊分电费和人工）
+function calcUnitPrice(materialName, weightG, timeH){
+  const matCost = calcMaterialCost(materialName, weightG);
+  const elecCost = (timeH / 12) * S.elecPerMachine;
+  const laborCost = (timeH / 12) * (S.laborPerDay / S.machines);
+  const totalCost = matCost + elecCost + laborCost;
+  return { matCost, elecCost, laborCost, totalCost, price: totalCost * (1 + S.profitRate / 100) };
 }
 
 function getDayData(date){
@@ -505,10 +810,15 @@ function getDaySummary(date){
   const items = day.items||[];
   const running = new Set(items.filter(i=>i.status==='running').map(i=>i.machine));
   const runCount = running.size;
-  const revenue = items.filter(i=>i.status==='running').reduce((s,i)=>s+(i.price||0)*(i.qty||1),0);
+  const revenue = items.filter(i=>i.status==='running').reduce((s,i)=>{
+    const qty = i.qty||1;
+    const c = calcUnitPrice(i.material, i.weight||0, i.time||0);
+    return s + (c.price > 0 ? c.price * qty : (i.price||0)*qty);
+  },0);
   const matCost = items.filter(i=>i.status==='running').reduce((s,i)=>s+calcMaterialCost(i.material,i.weight)*(i.qty||1),0);
-  const elecCost = runCount * S.elecPerMachine;
-  const laborCost = items.length>0 ? S.laborPerDay : 0;
+  const elecCost = items.filter(i=>i.status==='running').reduce((s,i)=>s+((i.time||0)/12)*S.elecPerMachine*(i.qty||1),0);
+  const hasRunning = items.some(i=>i.status==='running');
+  const laborCost = hasRunning ? S.laborPerDay : 0;
   const totalCost = matCost + elecCost + laborCost;
   const balance = revenue - totalCost;
   const machineHours = {};
@@ -521,13 +831,13 @@ function getDaySummary(date){
       else if(i.status==='fault') machineHours[mn].fault = 24;
     }
   });
-  let totalUtil=0, counted=0;
+  let totalUtil=0;
   for(let i=1;i<=S.machines;i++){
     const h=machineHours[i];
     const total=h.running+h.idle+h.fault;
-    if(total>0){totalUtil+=h.running/Math.max(total,24);counted++}
+    if(total>0) totalUtil+=h.running/Math.max(total,24);
   }
-  return {revenue, materialCost:matCost, elecCost, laborCost, totalCost, balance, runningMachines:runCount, utilization:counted?totalUtil/counted:0, machineHours, isOff:false};
+  return {revenue, materialCost:matCost, elecCost, laborCost, totalCost, balance, runningMachines:runCount, utilization:S.machines>0?totalUtil/S.machines:0, machineHours, isOff:false};
 }
 
 // ═══════════════════════════════════════════════════════
@@ -536,21 +846,40 @@ function getDaySummary(date){
 let dashCharts={};
 function renderDashboard(){
   const period = document.getElementById('dashPeriod').value;
-  const now = new Date();
   const todayStr = today();
   let dates = Object.keys(records).sort();
 
-  if(period==='today') dates=dates.filter(d=>d===todayStr);
-  else if(period==='month') { const m=todayStr.slice(0,7); dates=dates.filter(d=>d.startsWith(m)); }
-  else if(period==='year') { const y=todayStr.slice(0,4); dates=dates.filter(d=>d.startsWith(y)); }
+  if(period==='today') {
+    dates = dates.filter(d => d === todayStr);
+  } else if(period==='month') {
+    const m = todayStr.slice(0,7);
+    dates = dates.filter(d => d.startsWith(m));
+  } else if(period==='year') {
+    const y = todayStr.slice(0,4);
+    dates = dates.filter(d => d.startsWith(y));
+  } else if(period==='custom-month') {
+    const m = document.getElementById('dashMonth').value;
+    if(m) dates = dates.filter(d => d.startsWith(m));
+  } else if(period==='custom-year') {
+    const y = document.getElementById('dashYear').value;
+    if(y) dates = dates.filter(d => d.startsWith(y));
+  } else if(period==='custom-range') {
+    const from = document.getElementById('dashFrom').value;
+    const to   = document.getElementById('dashTo').value;
+    if(from) dates = dates.filter(d => d >= from);
+    if(to)   dates = dates.filter(d => d <= to);
+  }
 
   document.getElementById('dashRange').textContent = dates.length ? `${dates[0]} ~ ${dates[dates.length-1]} (${dates.length}天)` : '暂无数据';
 
   let totRev=0,totMat=0,totElec=0,totLabor=0,totBal=0,workDays=0,totUtil=0;
   const dayLabels=[], dayOutputs=[], dayBalances=[], dayUtils=[];
+  // 缓存 getDaySummary 结果，避免同一日期重复计算
+  const _summaryCache = {};
+  dates.forEach(d => { _summaryCache[d] = getDaySummary(d); });
 
   dates.forEach(d=>{
-    const s=getDaySummary(d);
+    const s=_summaryCache[d];
     if(s.isOff) return;
     workDays++;
     totRev+=s.revenue; totMat+=s.materialCost; totElec+=s.elecCost; totLabor+=s.laborCost; totBal+=s.balance; totUtil+=s.utilization;
@@ -560,15 +889,27 @@ function renderDashboard(){
     dayUtils.push(+(s.utilization*100).toFixed(1));
   });
 
+  // 计算所选周期内的维修费用
+  let maintFromDate=null, maintToDate=null;
+  if(period==='today'){maintFromDate=maintToDate=todayStr;}
+  else if(period==='month'){const m=todayStr.slice(0,7);maintFromDate=m+'-01';maintToDate=todayStr;}
+  else if(period==='year'){const y=todayStr.slice(0,4);maintFromDate=y+'-01-01';maintToDate=todayStr;}
+  else if(period==='custom-month'){const m=document.getElementById('dashMonth').value;if(m){maintFromDate=m+'-01';const _d=new Date(m+'-01');_d.setMonth(_d.getMonth()+1);_d.setDate(0);maintToDate=_d.getFullYear()+'-'+String(_d.getMonth()+1).padStart(2,'0')+'-'+String(_d.getDate()).padStart(2,'0');}}
+  else if(period==='custom-year'){const y=document.getElementById('dashYear').value;if(y){maintFromDate=y+'-01-01';maintToDate=y+'-12-31';}}
+  else if(period==='custom-range'){maintFromDate=document.getElementById('dashFrom').value;maintToDate=document.getElementById('dashTo').value;}
+  else{maintFromDate='1970-01-01';maintToDate='9999-12-31';}
+  const totMaint=getRangeMaintCost(maintFromDate,maintToDate);
+
   const totExp = totMat+totElec+totLabor;
+  const netBal = totBal - totMaint;
   const avgUtil = workDays?totUtil/workDays:0;
 
   document.getElementById('kpiGrid').innerHTML=`
     <div class="kpi"><div class="label">总产值</div><div class="val">${fmtM(totRev)}</div><div class="sub">${workDays}个工作日</div></div>
-    <div class="kpi red"><div class="label">总支出</div><div class="val">${fmtM(totExp)}</div><div class="sub">材料${fmtM(totMat)} 电费${fmtM(totElec)} 人工${fmtM(totLabor)}</div></div>
-    <div class="kpi ${totBal>=0?'green':'red'}"><div class="label">结余</div><div class="val">${fmtM(totBal)}</div><div class="sub">${totRev?(totBal/totRev*100).toFixed(1)+'%':'0%'}</div></div>
-    <div class="kpi"><div class="label">日均产值</div><div class="val">${fmtM(workDays?totRev/workDays:0)}</div></div>
-    <div class="kpi yellow"><div class="label">日均结余</div><div class="val">${fmtM(workDays?totBal/workDays:0)}</div></div>
+    <div class="kpi red"><div class="label">生产支出</div><div class="val">${fmtM(totExp)}</div><div class="sub">材料${fmtM(totMat)} 电费${fmtM(totElec)} 人工${fmtM(totLabor)}</div></div>
+    <div class="kpi red"><div class="label">维修支出</div><div class="val">${fmtM(totMaint)}</div><div class="sub">共${maintenance.filter(m=>m.date&&(!maintFromDate||m.date>=maintFromDate)&&(!maintToDate||m.date<=maintToDate)).length}条记录</div></div>
+    <div class="kpi ${netBal>=0?'green':'red'}"><div class="label">净结余</div><div class="val">${fmtM(netBal)}</div><div class="sub">${totRev?(netBal/totRev*100).toFixed(1)+'%':'0%'}</div></div>
+    <div class="kpi yellow"><div class="label">日均结余</div><div class="val">${fmtM(workDays?netBal/workDays:0)}</div></div>
     <div class="kpi purple"><div class="label">平均使用率</div><div class="val">${fmtP(avgUtil)}</div></div>
   `;
 
@@ -576,7 +917,7 @@ function renderDashboard(){
 
   if(!dayLabels.length) return;
 
-  const dayExps = dates.filter(d=>!getDaySummary(d).isOff).map(d=>{const s=getDaySummary(d);return +(s.totalCost).toFixed(2)});
+  const dayExps = dates.filter(d=>!_summaryCache[d].isOff).map(d=>+(_summaryCache[d].totalCost).toFixed(2));
 
   dashCharts.trend=new Chart(document.getElementById('chTrend'),{type:'line',data:{labels:dayLabels,datasets:[
     {label:'产值',data:dayOutputs,borderColor:'#1a73e8',backgroundColor:'rgba(26,115,232,.08)',fill:true,tension:.3},
@@ -587,15 +928,64 @@ function renderDashboard(){
     {label:'结余',data:dayBalances,backgroundColor:dayBalances.map(v=>v>=0?'rgba(52,168,83,.6)':'rgba(234,67,53,.6)')}
   ]},options:{responsive:true,plugins:{legend:{display:false}}}});
 
-  dashCharts.pie=new Chart(document.getElementById('chPie'),{type:'doughnut',data:{labels:['材料成本','电费','人工'],datasets:[
-    {data:[+totMat.toFixed(2),+totElec.toFixed(2),+totLabor.toFixed(2)],backgroundColor:['#1a73e8','#f9ab00','#9334e6']}
+  const pieData=[+totMat.toFixed(2),+totElec.toFixed(2),+totLabor.toFixed(2)];
+  const pieLabels=['材料成本','电费','人工'];
+  const pieColors=['#1a73e8','#f9ab00','#9334e6'];
+  if(totMaint>0){pieData.push(+totMaint.toFixed(2));pieLabels.push('维修费用');pieColors.push('#ea4335');}
+  dashCharts.pie=new Chart(document.getElementById('chPie'),{type:'doughnut',data:{labels:pieLabels,datasets:[
+    {data:pieData,backgroundColor:pieColors}
   ]},options:{responsive:true,plugins:{legend:{position:'bottom'}}}});
 
   dashCharts.util=new Chart(document.getElementById('chUtil'),{type:'bar',data:{labels:dayLabels,datasets:[
     {label:'使用率(%)',data:dayUtils,backgroundColor:'rgba(52,168,83,.5)'}
   ]},options:{responsive:true,plugins:{legend:{display:false}},scales:{y:{min:0,max:110}}}});
 }
-document.getElementById('dashPeriod').addEventListener('change', renderDashboard);
+function updateDashCustomInputs() {
+  const period = document.getElementById('dashPeriod').value;
+  const wrap = document.getElementById('dashCustomInputs');
+  const elMonth = document.getElementById('dashMonth');
+  const elYear  = document.getElementById('dashYear');
+  const elFrom  = document.getElementById('dashFrom');
+  const elSep   = document.getElementById('dashRangeSep');
+  const elTo    = document.getElementById('dashTo');
+
+  // 隐藏全部子控件
+  [elMonth, elYear, elFrom, elSep, elTo].forEach(el => el.style.display = 'none');
+
+  if (period === 'custom-month') {
+    wrap.style.display = 'inline';
+    elMonth.style.display = 'inline-block';
+    // 默认显示当前月
+    if (!elMonth.value) elMonth.value = today().slice(0, 7);
+  } else if (period === 'custom-year') {
+    wrap.style.display = 'inline';
+    elYear.style.display = 'inline-block';
+    // 填充年份选项（根据记录中已有的年份）
+    const years = [...new Set(Object.keys(records).map(d => d.slice(0, 4)))].sort().reverse();
+    const curYear = today().slice(0, 4);
+    if (!years.includes(curYear)) years.unshift(curYear);
+    elYear.innerHTML = years.map(y => `<option value="${y}">${y}年</option>`).join('');
+    if (!elYear.value) elYear.value = curYear;
+  } else if (period === 'custom-range') {
+    wrap.style.display = 'inline';
+    elFrom.style.display = 'inline-block';
+    elSep.style.display  = 'inline';
+    elTo.style.display   = 'inline-block';
+    if (!elFrom.value) elFrom.value = today().slice(0, 7) + '-01';
+    if (!elTo.value)   elTo.value   = today();
+  } else {
+    wrap.style.display = 'none';
+  }
+}
+
+document.getElementById('dashPeriod').addEventListener('change', () => {
+  updateDashCustomInputs();
+  renderDashboard();
+});
+document.getElementById('dashMonth').addEventListener('change', renderDashboard);
+document.getElementById('dashYear').addEventListener('change', renderDashboard);
+document.getElementById('dashFrom').addEventListener('change', renderDashboard);
+document.getElementById('dashTo').addEventListener('change', renderDashboard);
 
 // ═══════════════════════════════════════════════════════
 // 每日记录
@@ -629,50 +1019,48 @@ function loadDay(){
       const st = day.off ? 'idle' : ms.status;
       const stText = st==='running'?'生产中':st==='fault'?'故障':'空闲';
       const offlineBadge = (i<=5 && !day.off) ? '<span class="offline-badge">离线</span>' : '';
-      ghtml+=`<div class="machine-card ${st}" data-live-id="${i}"><div class="m-no">#${i}${offlineBadge}</div><div class="m-type">${getMachineType(i)}</div><span class="m-status ${st}">${stText}</span><div class="m-product">${ms.product||'-'}</div></div>`;
+      ghtml+=`<div class="machine-card ${st}" data-live-id="${i}"><div class="m-no">#${i}${offlineBadge}</div><div class="m-type">${getMachineType(i)}</div><span class="m-status ${st}">${stText}</span><div class="m-product">${escHtml(ms.product||'-')}</div></div>`;
     }
   }
   grid.innerHTML=ghtml;
 
   // 表格
   const items = day.items||[];
-  let html='<table><tr><th>#</th><th>机台</th><th>机型</th><th>状态</th><th>产品</th><th>材料</th><th>料重(g)</th><th>数量</th><th>耗时(h)</th><th>实时耗时</th><th>材料成本</th><th>报价</th><th>备注</th><th>操作</th></tr>';
+  let html='<table><tr><th>#</th><th>机台</th><th>机型</th><th>状态</th><th>产品</th><th>材料</th><th>料重(g)</th><th>数量</th><th>耗时(h)</th><th>材料成本</th><th>报价</th><th>备注</th><th>操作</th></tr>';
   if(day.off){
-    html+='<tr><td colspan="14" style="padding:40px;color:var(--gray)">休息日 - 无生产记录</td></tr>';
+    html+='<tr><td colspan="13" style="padding:40px;color:var(--gray)">休息日 - 无生产记录</td></tr>';
   } else if(!items.length){
-    html+='<tr><td colspan="14" style="padding:40px;color:var(--gray)">暂无记录，点击"+ 添加记录"开始</td></tr>';
+    html+='<tr><td colspan="13" style="padding:40px;color:var(--gray)">暂无记录，点击"+ 添加记录"开始</td></tr>';
   } else {
     items.forEach((it,idx)=>{
-      const matCost = it.status==='running' ? calcMaterialCost(it.material, it.weight)*(it.qty||1) : 0;
+      const qty = it.qty||1;
+      const matCost = it.status==='running' ? calcMaterialCost(it.material, it.weight)*qty : 0;
+      const calc = it.status==='running' ? calcUnitPrice(it.material, it.weight||0, it.time||0) : null;
+      // 始终动态计算报价（材料/料重/耗时有值时），跟随产品库和设置自动更新
+      const displayPrice = it.status==='running' ? (calc && calc.price > 0 ? calc.price * qty : (it.price||0)*qty) : 0;
       const stTag = it.status==='running'?'<span class="tag tag-g">生产</span>':it.status==='fault'?'<span class="tag tag-r">故障</span>':'<span class="tag tag-y">空闲</span>';
       const autoBadge = it.autoRecord ? '<span class="tag tag-g" style="font-size:10px;margin-right:4px">自动</span>' : '';
-      // 实时耗时列
-      let liveTimeHtml = '-';
-      if(it.autoRecord && it.printStartTime && !it.printEndTime){
-        liveTimeHtml = `<span class="live-timer" data-start="${new Date(it.printStartTime).getTime()}" style="color:var(--c1);font-weight:bold">计算中...</span>`;
-      } else if(it.autoRecord && it.printStartTime && it.printEndTime){
-        const st = new Date(it.printStartTime), et = new Date(it.printEndTime);
-        liveTimeHtml = st.toTimeString().slice(0,5) + ' ~ ' + et.toTimeString().slice(0,5);
-      }
       html+=`<tr>
         <td>${idx+1}</td><td>#${it.machine}</td><td style="font-size:11px">${getMachineType(it.machine)}</td><td>${stTag}</td>
-        <td style="text-align:left">${autoBadge}${it.productName||'-'}</td><td>${it.material||'-'}</td>
-        <td>${it.weight||'-'}</td><td>${it.qty||1}</td><td>${it.time||'-'}</td>
-        <td style="font-size:12px">${liveTimeHtml}</td>
-        <td>${fmtM(matCost)}</td><td>${it.status==='running'?fmtM((it.price||0)*(it.qty||1)):'-'}</td>
-        <td style="font-size:11px;color:var(--gray)">${it.remark||''}</td>
+        <td style="text-align:left">${autoBadge}${escHtml(it.productName||'-')}</td><td>${escHtml(it.material||'-')}</td>
+        <td>${it.weight||'-'}</td><td>${qty}</td><td>${it.time!=null&&it.time!==0?it.time:it.autoRecord&&it.printStartTime&&!it.printEndTime?'...':'-'}</td>
+        <td>${fmtM(matCost)}</td><td>${it.status==='running'?fmtM(displayPrice):'-'}</td>
+        <td style="font-size:11px;color:var(--gray)">${escHtml(it.remark||'')}</td>
         <td style="white-space:nowrap"><button class="btn btn-p btn-sm" onclick="editRecord(${idx})">编辑</button> <button class="btn btn-r btn-sm" onclick="deleteRecord(${idx})">删除</button></td></tr>`;
     });
   }
   html+='</table>';
   document.getElementById('dayTable').innerHTML=html;
-  saveAll();
 }
 
 function markDayOff(){
   const date = document.getElementById('recDate').value;
   const day = getDayData(date);
-  day.off = !day.off;
+  const willOff = !day.off;
+  if(willOff && day.items && day.items.length > 0){
+    if(!confirm('标记为休息日将清空当天所有记录，确定继续？')) return;
+  }
+  day.off = willOff;
   if(day.off) day.items=[];
   saveAll(); loadDay();
 }
@@ -692,6 +1080,7 @@ function openAddRecord(){
   document.getElementById('rPrice').value='';
   document.getElementById('rRemark').value='';
   document.getElementById('rCustomName').value='';
+  document.getElementById('rCalcInfo').style.display='none';
   toggleRecordFields();
   openModal('modalRecord');
 }
@@ -735,6 +1124,7 @@ function editRecord(idx){
   }
   document.getElementById('rRemark').value=it.remark||'';
   openModal('modalRecord');
+  autoCalcRecordPrice();
 }
 
 function toggleRecordFields(){
@@ -747,31 +1137,45 @@ function fillProductSelect(){
   document.getElementById('rProductDropdown').style.display='none';
 }
 
-function filterProductList(){
-  const q=document.getElementById('rProductSearch').value.toLowerCase();
-  showProductList(q);
+function openProductDropdown(){
+  const dd=document.getElementById('rProductDropdown');
+  dd.style.display='block';
+  const fi=document.getElementById('rProductFilter');
+  fi.value='';
+  renderProductList('');
+  setTimeout(()=>fi.focus(),50);
 }
 
-function showProductList(q){
+function filterProductList(){
+  const q=document.getElementById('rProductFilter').value;
+  renderProductList(q);
+}
+
+function renderProductList(q){
   if(typeof q!=='string') q='';
-  q=q.toLowerCase();
-  const dd=document.getElementById('rProductDropdown');
-  let html='<div class="pd-item" data-val="__custom" style="color:var(--c1);font-weight:bold;border-bottom:1px solid var(--border)">+ 手动输入</div>';
-  products.forEach(p=>{
-    if(q && !p.name.toLowerCase().includes(q)) return;
-    html+=`<div class="pd-item" data-val="${p.id}">${p.name}<span style="float:right;color:var(--gray);font-size:11px">${p.material||''} ${p.weight?p.weight+'g':''}</span></div>`;
-  });
-  if(products.length===0 && !q) html+='<div style="padding:8px 12px;color:var(--gray)">暂无产品</div>';
-  dd.innerHTML=html;
-  dd.style.display='block';
-  dd.querySelectorAll('.pd-item').forEach(el=>{
+  const kw=q.toLowerCase();
+  const list=document.getElementById('rProductList');
+  const hi=s=>{const escaped=escHtml(s);if(!kw)return escaped;const safeKw=kw.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');return escaped.replace(new RegExp(safeKw,'gi'),t=>`<mark style="background:#fff3cd;padding:0 2px;border-radius:2px">${t}</mark>`);};
+  let html='<div class="pd-item" data-val="__custom" style="color:var(--c1);font-weight:bold;padding:8px 12px;border-bottom:1px solid var(--border)">+ 手动输入</div>';
+  const filtered=products.filter(p=>!kw||p.name.toLowerCase().includes(kw)||(p.material||'').toLowerCase().includes(kw));
+  if(filtered.length===0){
+    html+='<div style="padding:10px 12px;color:var(--gray);text-align:center">未找到匹配产品</div>';
+  } else {
+    filtered.forEach(p=>{
+      html+=`<div class="pd-item" data-val="${p.id}" style="padding:8px 12px">${hi(p.name)}<span style="float:right;color:var(--gray);font-size:11px">${hi(p.material||'')} ${p.weight?p.weight+'g':''}</span></div>`;
+    });
+  }
+  list.innerHTML=html;
+  list.querySelectorAll('.pd-item').forEach(el=>{
     el.addEventListener('click',()=>selectProduct(el.dataset.val));
   });
 }
 
+// 已废弃，保留兼容性
+function showProductList(q){ renderProductList(q||''); document.getElementById('rProductDropdown').style.display='block'; }
+
 function selectProduct(val){
-  const dd=document.getElementById('rProductDropdown');
-  dd.style.display='none';
+  document.getElementById('rProductDropdown').style.display='none';
   document.getElementById('rProduct').value=val;
   if(val==='__custom'){
     document.getElementById('rProductSearch').value='手动输入';
@@ -787,7 +1191,9 @@ function selectProduct(val){
 // 点击外部关闭下拉
 document.addEventListener('click',function(e){
   const dd=document.getElementById('rProductDropdown');
-  if(dd && !dd.contains(e.target) && e.target.id!=='rProductSearch') dd.style.display='none';
+  if(!dd) return;
+  const trigger=document.getElementById('rProductSearch');
+  if(!dd.contains(e.target) && e.target!==trigger) dd.style.display='none';
 });
 
 function fillMaterialSelect(id){
@@ -808,7 +1214,39 @@ function fillProductInfo(){
     }
   }
   document.getElementById('rCustomNameWrap').style.display = sel.value==='__custom'?'flex':'none';
+  autoCalcRecordPrice();
 }
+
+// 记录模态框：自动计算报价
+function autoCalcRecordPrice(){
+  const matName = document.getElementById('rMaterial').value;
+  const weightG = parseFloat(document.getElementById('rWeight').value) || 0;
+  const timeH = parseFloat(document.getElementById('rTime').value) || 0;
+  const qty = parseInt(document.getElementById('rQty').value) || 1;
+  const infoDiv = document.getElementById('rCalcInfo');
+  const detailSpan = document.getElementById('rCalcDetail');
+  if(!matName || !weightG || !timeH){ infoDiv.style.display='none'; return; }
+  const mat = materials.find(m => m.name === matName);
+  if(!mat){ infoDiv.style.display='none'; return; }
+  const c = calcUnitPrice(matName, weightG, timeH);
+  const totalPrice = c.price * qty;
+  // 先清空再逐步构建，避免 textContent += 与 appendChild 混合导致显示异常
+  detailSpan.textContent = '';
+  let text = `单件: 材料${c.matCost.toFixed(2)} + 电费${c.elecCost.toFixed(2)} + 人工${c.laborCost.toFixed(2)} = ${c.totalCost.toFixed(2)}，×${(1+S.profitRate/100).toFixed(1)} = ${c.price.toFixed(2)}元`;
+  if(qty > 1) text += `  |  ${qty}件合计: `;
+  detailSpan.appendChild(document.createTextNode(text));
+  const linkSpan = document.createElement('a');
+  linkSpan.href='#';
+  linkSpan.style.cssText='color:var(--c1);font-weight:bold;text-decoration:underline;cursor:pointer;margin-left:4px';
+  linkSpan.textContent = (qty>1 ? totalPrice.toFixed(2) : c.price.toFixed(2)) + ' 元 (填入)';
+  linkSpan.onclick = function(e){ e.preventDefault(); document.getElementById('rPrice').value = c.price.toFixed(2); };
+  detailSpan.appendChild(linkSpan);
+  infoDiv.style.display='block';
+}
+document.getElementById('rMaterial').addEventListener('change', autoCalcRecordPrice);
+document.getElementById('rWeight').addEventListener('input', autoCalcRecordPrice);
+document.getElementById('rTime').addEventListener('input', autoCalcRecordPrice);
+document.getElementById('rQty').addEventListener('input', autoCalcRecordPrice);
 
 function saveRecord(){
   const date=document.getElementById('recDate').value;
@@ -820,7 +1258,10 @@ function saveRecord(){
   let productName='';
   if(status==='running'){
     const pSel=document.getElementById('rProduct');
-    if(pSel.value==='__custom') productName=document.getElementById('rCustomName').value;
+    if(pSel.value==='__custom'){
+      productName=document.getElementById('rCustomName').value.trim();
+      if(!productName){alert('请输入产品名称');return;}
+    }
     else if(pSel.value){ const p=products.find(x=>x.id==pSel.value); productName=p?p.name:''; }
   }
 
@@ -850,12 +1291,19 @@ function saveRecord(){
     day.items.push(rec);
   }
 
+  // 自动扣减库存：新增"生产中"记录时扣减（编辑时不重复扣）
+  if(editingRecIdx<0 && status==='running' && rec.material && rec.weight>0){
+    deductStock(rec.material, rec.weight * (rec.qty||1));
+  }
+
   saveAll();
   closeModal('modalRecord');
   loadDay();
+  checkLowStock();
 }
 
 function deleteRecord(idx){
+  if(!confirm('确定删除这条记录？')) return;
   const date=document.getElementById('recDate').value;
   const day=getDayData(date);
   day.items.splice(idx,1);
@@ -895,7 +1343,7 @@ function renderMachinePage(){
     const h=mh[i]||{running:0,idle:0,fault:0};
     const total=h.running+h.idle+h.fault;
     const util=total>0?h.running/Math.max(total,24):0;
-    const prods=(day.items||[]).filter(it=>it.machine==i&&it.status==='running').map(it=>it.productName).join(', ')||'-';
+    const prods=(day.items||[]).filter(it=>it.machine==i&&it.status==='running').map(it=>escHtml(it.productName||'')).join(', ')||'-';
     thtml+=`<tr><td>#${i}</td><td style="font-size:12px">${getMachineType(i)}</td><td>${fmt(h.running,1)}</td><td>${fmt(h.idle,1)}</td><td>${fmt(h.fault,1)}</td><td>${fmtP(util)}</td><td style="text-align:left;font-size:12px">${prods}</td></tr>`;
   }
   thtml+='</table>';
@@ -906,10 +1354,17 @@ function renderMachinePage(){
 // 材料管理
 // ═══════════════════════════════════════════════════════
 function renderMaterials(){
+  const kw = (document.getElementById('matSearch')?.value || '').trim().toLowerCase();
+  const list = kw ? materials.filter(m => m.name.toLowerCase().includes(kw) || m.type.toLowerCase().includes(kw)) : materials;
   let html='<table><tr><th>ID</th><th>名称</th><th>类型</th><th>价格(元/kg)</th><th>每克价格</th><th>操作</th></tr>';
-  materials.forEach(m=>{
-    html+=`<tr><td>${m.id}</td><td style="text-align:left">${m.name}</td><td>${m.type}</td><td>${m.priceKg}</td><td>${(m.priceKg/1000).toFixed(4)}</td><td style="white-space:nowrap"><button class="btn btn-p btn-sm" onclick="editMaterial(${m.id})">编辑</button> <button class="btn btn-r btn-sm" onclick="deleteMaterial(${m.id})">删除</button></td></tr>`;
-  });
+  if(list.length === 0){
+    html += '<tr><td colspan="6" style="text-align:center;color:var(--gray);padding:20px">未找到匹配材料</td></tr>';
+  } else {
+    list.forEach(m=>{
+      const hi = s => { const escaped=escHtml(s); if(!kw) return escaped; const safeKw=kw.replace(/[.*+?^${}()|[\]\\]/g,'\\$&'); return escaped.replace(new RegExp(safeKw,'gi'), t=>`<mark style="background:#fff3cd;padding:0 2px;border-radius:2px">${t}</mark>`); };
+      html+=`<tr><td>${m.id}</td><td style="text-align:left">${hi(m.name)}</td><td>${hi(m.type)}</td><td>${m.priceKg}</td><td>${(m.priceKg/1000).toFixed(4)}</td><td style="white-space:nowrap"><button class="btn btn-p btn-sm" onclick="editMaterial(${m.id})">编辑</button> <button class="btn btn-r btn-sm" onclick="deleteMaterial(${m.id})">删除</button></td></tr>`;
+    });
+  }
   html+='</table>';
   document.getElementById('matTable').innerHTML=html;
 }
@@ -946,7 +1401,7 @@ function saveMaterial(){
   editingMatId=-1;
   saveAll(); closeModal('modalMaterial'); renderMaterials();
 }
-function deleteMaterial(id){ materials=materials.filter(m=>m.id!==id); saveAll(); renderMaterials(); }
+function deleteMaterial(id){ if(!confirm('确定删除此材料？')) return; materials=materials.filter(m=>m.id!==id); saveAll(); renderMaterials(); }
 
 // ═══════════════════════════════════════════════════════
 // 产品库
@@ -958,19 +1413,48 @@ function renderProducts(){
 
   let html='<table><tr><th>ID</th><th>名称</th><th>默认材料</th><th>默认料重(g)</th><th>默认耗时(h)</th><th>默认报价</th><th>操作</th></tr>';
   list.forEach(p=>{
-    html+=`<tr><td>${p.id}</td><td style="text-align:left">${p.name}</td><td>${p.material||'-'}</td><td>${p.weight||'-'}</td><td>${p.time||'-'}</td><td>${p.price?fmtM(p.price):'-'}</td><td style="white-space:nowrap"><button class="btn btn-p btn-sm" onclick="editProduct(${p.id})">编辑</button> <button class="btn btn-r btn-sm" onclick="deleteProduct(${p.id})">删除</button></td></tr>`;
+    html+=`<tr><td>${p.id}</td><td style="text-align:left">${escHtml(p.name)}</td><td>${escHtml(p.material||'-')}</td><td>${p.weight||'-'}</td><td>${p.time||'-'}</td><td>${p.price?fmtM(p.price):'-'}</td><td style="white-space:nowrap"><button class="btn btn-p btn-sm" onclick="editProduct(${p.id})">编辑</button> <button class="btn btn-r btn-sm" onclick="deleteProduct(${p.id})">删除</button></td></tr>`;
   });
   if(!list.length) html+='<tr><td colspan="7" style="padding:30px;color:var(--gray)">暂无产品，点击"+ 添加产品"</td></tr>';
   html+='</table>';
   document.getElementById('prodTable').innerHTML=html;
 }
 let editingProdId=-1;
+// 自动计算报价
+function autoCalcProductPrice(){
+  const matName = document.getElementById('pMaterial').value;
+  const weightG = parseFloat(document.getElementById('pWeight').value) || 0;
+  const timeH = parseFloat(document.getElementById('pTime').value) || 0;
+  const infoDiv = document.getElementById('pCalcInfo');
+  const detailSpan = document.getElementById('pCalcDetail');
+  if(!matName || !weightG || !timeH){ infoDiv.style.display='none'; return; }
+  const mat = materials.find(m => m.name === matName);
+  if(!mat){ infoDiv.style.display='none'; return; }
+  const matCost = (weightG * S.lossRate * mat.priceKg) / 1000;
+  const elecCost = (timeH / 12) * S.elecPerMachine;
+  const laborCost = (timeH / 12) * (S.laborPerDay / S.machines);
+  const totalCost = matCost + elecCost + laborCost;
+  const price = totalCost * (1 + S.profitRate / 100);
+  detailSpan.textContent = `材料 ${matCost.toFixed(2)} + 电费 ${elecCost.toFixed(2)} + 人工 ${laborCost.toFixed(2)} = 成本 ${totalCost.toFixed(2)}，×${(1+S.profitRate/100).toFixed(1)} = `;
+  const linkSpan = document.createElement('a');
+  linkSpan.href='#';
+  linkSpan.style.cssText='color:var(--c1);font-weight:bold;text-decoration:underline;cursor:pointer';
+  linkSpan.textContent = price.toFixed(2) + ' 元 (点击填入)';
+  linkSpan.onclick = function(e){ e.preventDefault(); document.getElementById('pPrice').value = price.toFixed(2); };
+  detailSpan.appendChild(linkSpan);
+  infoDiv.style.display='block';
+}
+document.getElementById('pMaterial').addEventListener('change', autoCalcProductPrice);
+document.getElementById('pWeight').addEventListener('input', autoCalcProductPrice);
+document.getElementById('pTime').addEventListener('input', autoCalcProductPrice);
+
 function openAddProduct(){
   editingProdId=-1;
   document.getElementById('pName').value='';
   document.getElementById('pWeight').value='';
   document.getElementById('pTime').value='';
   document.getElementById('pPrice').value='';
+  document.getElementById('pCalcInfo').style.display='none';
   fillMaterialSelect('pMaterial');
   document.querySelector('#modalProduct h3').textContent='添加产品';
   openModal('modalProduct');
@@ -987,7 +1471,35 @@ function editProduct(id){
   document.getElementById('pPrice').value=p.price||'';
   document.querySelector('#modalProduct h3').textContent='编辑产品';
   openModal('modalProduct');
+  autoCalcProductPrice();
 }
+function syncProductToRecords(oldName, newName, data){
+  let count=0;
+  // 更新每日记录
+  for(const day of Object.values(records)){
+    if(!day.items) continue;
+    for(const it of day.items){
+      if(it.productName===oldName){
+        it.productName=newName;
+        if(data.material) it.material=data.material;
+        if(data.weight) it.weight=data.weight;
+        if(data.price) it.price=data.price;
+        count++;
+      }
+    }
+  }
+  // 更新排期
+  for(const s of schedules){
+    if(s.productName===oldName){
+      s.productName=newName;
+      if(data.material) s.material=data.material;
+      if(data.weight) s.weight=data.weight;
+      count++;
+    }
+  }
+  if(count>0) console.log(`[产品同步] "${oldName}"→"${newName}" 更新了 ${count} 条记录`);
+}
+
 function saveProduct(){
   const name=document.getElementById('pName').value.trim();
   if(!name){alert('请填写产品名称');return}
@@ -999,7 +1511,12 @@ function saveProduct(){
   };
   if(editingProdId>=0){
     const p=products.find(x=>x.id===editingProdId);
-    if(p){ p.name=name; Object.assign(p,data); }
+    if(p){
+      const oldName=p.name;
+      p.name=name; Object.assign(p,data);
+      // 同步更新所有引用该产品的记录和排期
+      syncProductToRecords(oldName, name, data);
+    }
   } else {
     products.push({id:nextProdId++, name, ...data});
   }
@@ -1009,14 +1526,618 @@ function saveProduct(){
 function deleteProduct(id){ products=products.filter(p=>p.id!==id); saveAll(); renderProducts(); }
 
 // ═══════════════════════════════════════════════════════
+// 设备维修记录
+// ═══════════════════════════════════════════════════════
+function fillMaintMachineDropdowns(){
+  ['maintMachine','maintFilterMachine'].forEach(selId=>{
+    const sel=document.getElementById(selId);
+    if(!sel) return;
+    const cur=sel.value;
+    sel.innerHTML = selId==='maintFilterMachine' ? '<option value="">全部机台</option>' : '<option value="0">全部/不限</option>';
+    for(let i=1;i<=S.machines;i++) sel.innerHTML+=`<option value="${i}">#${i} ${getMachineType(i)}</option>`;
+    if(cur) sel.value=cur;
+  });
+}
+
+// ═══════════════════════════════════════════════════════
+// 材料仓库
+// ═══════════════════════════════════════════════════════
+function ensureInventory(){
+  // 确保所有材料在 inventory 中都有记录
+  materials.forEach(m=>{
+    if(!inventory[m.name]) inventory[m.name]={stockG:0, minStockG:3000};
+  });
+}
+
+function renderWarehouse(){
+  ensureInventory();
+  const search=(document.getElementById('whSearch')||{}).value||'';
+  const filter=(document.getElementById('whFilter')||{}).value||'all';
+  const lowerS=search.toLowerCase();
+
+  // 筛选
+  const entries=Object.entries(inventory).filter(([name,inv])=>{
+    if(search && !name.toLowerCase().includes(lowerS)) return false;
+    if(filter==='low' && inv.stockG>=inv.minStockG) return false;
+    if(filter==='ok' && inv.stockG<inv.minStockG) return false;
+    if(filter==='empty' && inv.stockG>0) return false;
+    return true;
+  });
+
+  // KPI
+  const totalG=Object.values(inventory).reduce((s,v)=>s+v.stockG,0);
+  const kinds=Object.keys(inventory).length;
+  const lowCount=Object.values(inventory).filter(v=>v.stockG<v.minStockG).length;
+  document.getElementById('whKpi').innerHTML=
+    `<div class="kpi"><div class="kpi-val">${(totalG/1000).toFixed(1)} kg</div><div class="kpi-label">总库存量</div></div>`+
+    `<div class="kpi"><div class="kpi-val">${kinds}</div><div class="kpi-label">材料种类</div></div>`+
+    `<div class="kpi"><div class="kpi-val" style="color:${lowCount?'var(--r)':'var(--g)'}">${lowCount}</div><div class="kpi-label">低库存预警</div></div>`;
+
+  // 库存表格
+  let html='<table><thead><tr><th>材料名</th><th>类型</th><th>当前库存</th><th>警戒线</th><th>状态</th><th>操作</th></tr></thead><tbody>';
+  if(entries.length===0) html+='<tr><td colspan="6" style="text-align:center;color:#999">暂无数据</td></tr>';
+  entries.sort((a,b)=>a[1].stockG-b[1].stockG).forEach(([name,inv])=>{
+    const mat=materials.find(m=>m.name===name);
+    const type=mat?mat.type:'-';
+    const kg=(inv.stockG/1000).toFixed(2);
+    const minKg=(inv.minStockG/1000).toFixed(1);
+    const isLow=inv.stockG<inv.minStockG;
+    const isEmpty=inv.stockG<=0;
+    const isFull=inv.stockG>=10000;
+    const tag=isEmpty?'<span style="color:var(--r);font-weight:600">缺货</span>'
+             :isLow?'<span style="color:#f59e0b;font-weight:600">低库存</span>'
+             :isFull?'<span style="color:var(--g)">充足</span>'
+             :'<span style="color:#3b82f6">一般</span>';
+    html+=`<tr>
+      <td>${escHtml(name)}</td><td>${escHtml(type)}</td>
+      <td style="font-weight:600;${isLow?'color:var(--r)':''}">${kg} kg</td>
+      <td>${minKg} kg</td><td>${tag}</td>
+      <td>
+        <button class="btn btn-g btn-sm" onclick="openStockIn('${escHtml(name)}')">入库</button>
+        <button class="btn btn-o btn-sm" onclick="adjustStock('${escHtml(name)}')">调整</button>
+      </td></tr>`;
+  });
+  html+='</tbody></table>';
+  document.getElementById('whTable').innerHTML=html;
+
+  // 入库记录表格
+  let lhtml='<table><thead><tr><th>日期</th><th>材料</th><th>数量(kg)</th><th>供应商</th><th>费用(元)</th><th>备注</th><th>操作</th></tr></thead><tbody>';
+  const logs=[...stockInLogs].sort((a,b)=>b.id-a.id);
+  if(logs.length===0) lhtml+='<tr><td colspan="7" style="text-align:center;color:#999">暂无入库记录</td></tr>';
+  logs.forEach(l=>{
+    lhtml+=`<tr>
+      <td>${escHtml(l.date)}</td><td>${escHtml(l.material)}</td>
+      <td>${(l.amountG/1000).toFixed(2)} kg</td>
+      <td>${escHtml(l.vendor||'-')}</td><td>${l.cost!=null?Number(l.cost).toFixed(2):'-'}</td>
+      <td>${escHtml(l.remark||'')}</td>
+      <td><button class="btn btn-p btn-sm" onclick="editStockLog(${l.id})">编辑</button> <button class="btn btn-r btn-sm" onclick="deleteStockLog(${l.id})">删除</button></td></tr>`;
+  });
+  lhtml+='</tbody></table>';
+  document.getElementById('whLogTable').innerHTML=lhtml;
+}
+
+let editingStockLogId=-1;
+
+function autoFillStockCost(){
+  const matName=document.getElementById('siMaterial').value;
+  const kg=parseFloat(document.getElementById('siAmount').value)||0;
+  const mat=materials.find(m=>m.name===matName);
+  if(mat && kg>0) document.getElementById('siCost').value=(mat.priceKg*kg).toFixed(2);
+}
+
+function openStockIn(materialName){
+  editingStockLogId=-1;
+  const sel=document.getElementById('siMaterial');
+  sel.innerHTML=materials.map(m=>`<option value="${escHtml(m.name)}">${escHtml(m.name)}</option>`).join('');
+  if(materialName) sel.value=materialName;
+  document.getElementById('siAmount').value='';
+  document.getElementById('siCost').value='';
+  document.getElementById('siVendor').value='';
+  document.getElementById('siRemark').value='';
+  document.querySelector('#modalStockIn h3').textContent='材料入库';
+  openModal('modalStockIn');
+}
+
+function editStockLog(id){
+  const log=stockInLogs.find(l=>l.id===id);
+  if(!log) return;
+  editingStockLogId=id;
+  const sel=document.getElementById('siMaterial');
+  sel.innerHTML=materials.map(m=>`<option value="${escHtml(m.name)}">${escHtml(m.name)}</option>`).join('');
+  sel.value=log.material;
+  document.getElementById('siAmount').value=(log.amountG/1000).toFixed(2);
+  document.getElementById('siCost').value=log.cost||'';
+  document.getElementById('siVendor').value=log.vendor||'';
+  document.getElementById('siRemark').value=log.remark||'';
+  document.querySelector('#modalStockIn h3').textContent='编辑入库记录';
+  openModal('modalStockIn');
+}
+
+function saveStockIn(){
+  const material=document.getElementById('siMaterial').value;
+  const amountKg=parseFloat(document.getElementById('siAmount').value);
+  if(!material){alert('请选择材料');return;}
+  if(!amountKg||amountKg<=0){alert('请输入有效的入库重量');return;}
+  const amountG=Math.round(amountKg*1000);
+  const cost=parseFloat(document.getElementById('siCost').value)||0;
+  const vendor=document.getElementById('siVendor').value.trim();
+  const remark=document.getElementById('siRemark').value.trim();
+
+  ensureInventory();
+
+  if(editingStockLogId>=0){
+    // 编辑模式：先回退旧库存，再加新库存
+    const old=stockInLogs.find(l=>l.id===editingStockLogId);
+    if(old){
+      if(inventory[old.material]) inventory[old.material].stockG-=old.amountG;
+      old.material=material; old.amountG=amountG; old.cost=cost; old.vendor=vendor; old.remark=remark;
+    }
+    if(!inventory[material]) inventory[material]={stockG:0, minStockG:3000};
+    inventory[material].stockG+=amountG;
+    editingStockLogId=-1;
+  } else {
+    // 新增模式
+    if(!inventory[material]) inventory[material]={stockG:0, minStockG:3000};
+    inventory[material].stockG+=amountG;
+    stockInLogs.push({id:nextStockInId++, date:today(), material, amountG, vendor, cost, remark});
+  }
+
+  saveAll();
+  closeModal('modalStockIn');
+  renderWarehouse();
+  checkLowStock();
+}
+
+function adjustStock(materialName){
+  ensureInventory();
+  const inv=inventory[materialName];
+  if(!inv) return;
+  document.getElementById('adjMaterial').value=materialName;
+  document.getElementById('adjTitle').textContent='库存调整 - '+materialName;
+  document.getElementById('adjCurrent').value=inv.stockG;
+  document.getElementById('adjNew').value=inv.stockG;
+  document.getElementById('adjReason').value='';
+  openModal('modalStockAdjust');
+}
+
+function saveStockAdjust(){
+  const materialName=document.getElementById('adjMaterial').value;
+  const newG=parseInt(document.getElementById('adjNew').value);
+  const reason=document.getElementById('adjReason').value.trim();
+  if(isNaN(newG)||newG<0){alert('请输入有效的库存值');return;}
+  if(!reason){alert('请输入调整原因');return;}
+
+  ensureInventory();
+  const inv=inventory[materialName];
+  if(!inv) return;
+  const diff=newG-inv.stockG;
+  inv.stockG=newG;
+
+  // 记录一条调整日志
+  stockInLogs.push({id:nextStockInId++, date:today(), material:materialName, amountG:diff, vendor:'[调整]', cost:0, remark:reason});
+  saveAll();
+  closeModal('modalStockAdjust');
+  renderWarehouse();
+  checkLowStock();
+}
+
+function deleteStockLog(logId){
+  if(!confirm('确定删除此入库记录？（不会回退库存）')) return;
+  stockInLogs=stockInLogs.filter(l=>l.id!==logId);
+  saveAll();
+  renderWarehouse();
+}
+
+function deductStock(materialName, weightG){
+  if(!materialName||!weightG||weightG<=0) return;
+  ensureInventory();
+  if(!inventory[materialName]) inventory[materialName]={stockG:0, minStockG:3000};
+  inventory[materialName].stockG=Math.max(0, inventory[materialName].stockG-weightG);
+}
+
+function checkLowStock(){
+  ensureInventory();
+  for(const [name,inv] of Object.entries(inventory)){
+    const key='stock_low_'+name;
+    if(inv.stockG<inv.minStockG && inv.stockG>=0){
+      if(!_dismissedKeys.has(key)){
+        _showAlert(key, false, `${name} 库存不足`, `当前库存 ${(inv.stockG/1000).toFixed(2)} kg，低于警戒线 ${(inv.minStockG/1000).toFixed(1)} kg`, '请及时补仓');
+      }
+    } else {
+      _removeAlert(key);
+      _dismissedKeys.delete(key);
+    }
+  }
+}
+
+// ═══════════════════════════════════════════════════════
+// 排期表
+// ═══════════════════════════════════════════════════════
+function renderSchedule(){
+  // 填充材料筛选下拉
+  const matF=document.getElementById('schedMatFilter');
+  if(matF){
+    const cur=matF.value;
+    matF.innerHTML='<option value="">全部材料</option>'+materials.map(m=>`<option value="${escHtml(m.name)}">${escHtml(m.name)}</option>`).join('');
+    if(cur) matF.value=cur;
+  }
+
+  // 读取筛选条件
+  const fromD=(document.getElementById('schedFrom')||{}).value||'';
+  const toD=(document.getElementById('schedTo')||{}).value||'';
+  const statusF=(document.getElementById('schedStatusFilter')||{}).value||'';
+  const materialF=(document.getElementById('schedMatFilter')||{}).value||'';
+
+  let list=schedules.filter(s=>{
+    if(fromD && s.date<fromD) return false;
+    if(toD && s.date>toD) return false;
+    if(statusF && s.status!==statusF) return false;
+    if(materialF && s.material!==materialF) return false;
+    return true;
+  });
+
+  // 排序：日期升序，优先级高优先
+  const priOrd={high:0,normal:1,low:2};
+  list=[...list].sort((a,b)=>{
+    const d=a.date.localeCompare(b.date);
+    if(d!==0) return d;
+    return (priOrd[a.priority]||1)-(priOrd[b.priority]||1);
+  });
+
+  // KPI
+  const pending=schedules.filter(s=>s.status==='pending');
+  const totalNeedG=pending.reduce((s,v)=>s+(v.weight||0)*(v.qty||0),0);
+  // 材料不足种数
+  ensureInventory();
+  const budgetMap={};
+  pending.forEach(s=>{if(s.material) budgetMap[s.material]=(budgetMap[s.material]||0)+(s.weight||0)*(s.qty||0);});
+  const shortCount=Object.entries(budgetMap).filter(([name,need])=>{
+    const stock=(inventory[name]&&inventory[name].stockG)||0;
+    return stock<need;
+  }).length;
+
+  document.getElementById('schedKpi').innerHTML=
+    `<div class="kpi"><div class="kpi-val">${pending.length}</div><div class="kpi-label">待生产</div></div>`+
+    `<div class="kpi"><div class="kpi-val">${(totalNeedG/1000).toFixed(1)} kg</div><div class="kpi-label">总需材料</div></div>`+
+    `<div class="kpi"><div class="kpi-val" style="color:${shortCount?'var(--r)':'var(--g)'}">${shortCount}</div><div class="kpi-label">材料不足</div></div>`;
+
+  // 材料预算
+  renderSchedBudget(budgetMap);
+
+  // 排期表格
+  let html='<table><thead><tr><th>#</th><th>日期</th><th>产品</th><th>材料</th><th>料重/件</th><th>数量</th><th>总用料</th><th>机台</th><th>优先级</th><th>状态</th><th>备注</th><th>操作</th></tr></thead><tbody>';
+  if(!list.length){
+    html+='<tr><td colspan="12" style="text-align:center;padding:30px;color:#999">暂无排期，点击「+ 添加排期」</td></tr>';
+  } else {
+    list.forEach((s,i)=>{
+      const totalG=(s.weight||0)*(s.qty||0);
+      const totalStr=totalG>=1000?(totalG/1000).toFixed(2)+' kg':totalG+' g';
+      const machLabel=s.machine>0?getMachineLabel(s.machine):'-';
+      let acts='<button class="btn btn-p btn-sm" onclick="editSchedule('+s.id+')">编辑</button> ';
+      if(s.status==='pending') acts+='<button class="btn btn-g btn-sm" onclick="markSchedulePrinting('+s.id+')">开始</button> ';
+      if(s.status==='printing') acts+='<button class="btn btn-g btn-sm" onclick="markScheduleDone('+s.id+')">完成</button> ';
+      if(s.status!=='done'&&s.status!=='cancelled') acts+='<button class="btn btn-r btn-sm" onclick="deleteSchedule('+s.id+')">删除</button>';
+      html+=`<tr>
+        <td>${i+1}</td><td>${s.date}</td>
+        <td style="text-align:left">${escHtml(s.productName)}</td>
+        <td>${escHtml(s.material)}</td>
+        <td>${s.weight||'-'} g</td><td>${s.qty||'-'}</td>
+        <td style="font-weight:600">${totalStr}</td>
+        <td style="font-size:12px">${machLabel}</td>
+        <td>${schedPriTag(s.priority)}</td>
+        <td>${schedStatTag(s.status)}</td>
+        <td style="font-size:11px;color:var(--gray);max-width:120px;overflow:hidden;text-overflow:ellipsis">${escHtml(s.remark||'')}</td>
+        <td style="white-space:nowrap">${acts}</td></tr>`;
+    });
+  }
+  html+='</tbody></table>';
+  document.getElementById('schedTable').innerHTML=html;
+  document.getElementById('schedSummary').textContent='共 '+list.length+' 条排期';
+}
+
+function renderSchedBudget(budgetMap){
+  if(!budgetMap){
+    budgetMap={};
+    schedules.filter(s=>s.status==='pending').forEach(s=>{
+      if(s.material) budgetMap[s.material]=(budgetMap[s.material]||0)+(s.weight||0)*(s.qty||0);
+    });
+  }
+  const names=Object.keys(budgetMap).sort();
+  if(!names.length){
+    document.getElementById('schedBudgetTable').innerHTML='<div style="padding:20px;text-align:center;color:#999">暂无待生产排期</div>';
+    return;
+  }
+  ensureInventory();
+  let html='<table><thead><tr><th>材料</th><th>待生产需求</th><th>当前库存</th><th>差额</th><th>状态</th></tr></thead><tbody>';
+  names.forEach(name=>{
+    const needG=budgetMap[name];
+    const stockG=(inventory[name]&&inventory[name].stockG)||0;
+    const diffG=stockG-needG;
+    const ok=diffG>=0;
+    html+=`<tr>
+      <td style="text-align:left;font-weight:600">${escHtml(name)}</td>
+      <td>${(needG/1000).toFixed(2)} kg</td>
+      <td>${(stockG/1000).toFixed(2)} kg</td>
+      <td style="color:${ok?'var(--g)':'var(--r)'};font-weight:600">${ok?'+':''}${(diffG/1000).toFixed(2)} kg</td>
+      <td><span style="padding:2px 8px;border-radius:4px;font-size:12px;font-weight:600;${ok?'background:var(--gbg);color:var(--g)':'background:var(--rbg);color:var(--r)'}">${ok?'充足':'不足'}</span></td></tr>`;
+  });
+  html+='</tbody></table>';
+  document.getElementById('schedBudgetTable').innerHTML=html;
+}
+
+function schedPriTag(p){
+  if(p==='high') return '<span style="padding:2px 8px;border-radius:4px;font-size:12px;background:var(--rbg);color:var(--r);font-weight:bold">紧急</span>';
+  if(p==='low') return '<span style="padding:2px 8px;border-radius:4px;font-size:12px;background:var(--grayL);color:var(--gray)">低</span>';
+  return '<span style="padding:2px 8px;border-radius:4px;font-size:12px;background:var(--ybg);color:#b06000">普通</span>';
+}
+function schedStatTag(st){
+  if(st==='pending') return '<span style="padding:2px 8px;border-radius:4px;font-size:12px;background:var(--ybg);color:var(--y)">待生产</span>';
+  if(st==='printing') return '<span style="padding:2px 8px;border-radius:4px;font-size:12px;background:var(--c1bg);color:var(--c1)">打印中</span>';
+  if(st==='done') return '<span style="padding:2px 8px;border-radius:4px;font-size:12px;background:var(--gbg);color:var(--g)">已完成</span>';
+  if(st==='cancelled') return '<span style="padding:2px 8px;border-radius:4px;font-size:12px;background:var(--grayL);color:var(--gray);text-decoration:line-through">已取消</span>';
+  return st;
+}
+
+function filterSchedProducts(){
+  const kw=(document.getElementById('schProductSearch').value||'').toLowerCase();
+  const dd=document.getElementById('schProductDropdown');
+  const list=kw?products.filter(p=>p.name.toLowerCase().includes(kw)):products;
+  if(!list.length){dd.style.display='none';return;}
+  dd.style.display='block';
+  dd.innerHTML=list.map(p=>`<div style="padding:8px 12px;cursor:pointer;font-size:13px" onmousedown="selectSchedProduct(${p.id})" onmouseover="this.style.background='var(--c1bg)'" onmouseout="this.style.background=''">${escHtml(p.name)}</div>`).join('');
+}
+function selectSchedProduct(id){
+  const p=products.find(x=>x.id===id);
+  if(!p) return;
+  document.getElementById('schProductSearch').value=p.name;
+  document.getElementById('schProductSelect').value=id;
+  document.getElementById('schProductDropdown').style.display='none';
+  document.getElementById('schProductName').value=p.name;
+  if(p.material) document.getElementById('schMaterial').value=p.material;
+  if(p.weight) document.getElementById('schWeight').value=p.weight;
+  if(p.qty) document.getElementById('schQty').value=p.qty;
+}
+function _initSchedDropdowns(){
+  const mSel=document.getElementById('schMaterial');
+  mSel.innerHTML=materials.map(m=>`<option value="${escHtml(m.name)}">${escHtml(m.name)}</option>`).join('');
+  const mcSel=document.getElementById('schMachine');
+  mcSel.innerHTML='<option value="0">不指定</option>';
+  for(let i=1;i<=S.machines;i++) mcSel.innerHTML+=`<option value="${i}">${getMachineLabel(i)}</option>`;
+}
+// 点击外部关闭下拉
+document.addEventListener('click',e=>{if(!e.target.closest('#schProductSearch')&&!e.target.closest('#schProductDropdown'))document.getElementById('schProductDropdown')&&(document.getElementById('schProductDropdown').style.display='none');});
+
+function openAddSchedule(){
+  editingSchedId=-1;
+  document.getElementById('modalSchedTitle').textContent='添加排期';
+  document.getElementById('schDate').value=today();
+  document.getElementById('schPriority').value='normal';
+  document.getElementById('schStatus').value='pending';
+  document.getElementById('schProductSearch').value='';
+  document.getElementById('schProductSelect').value='';
+  document.getElementById('schProductName').value='';
+  document.getElementById('schWeight').value='';
+  document.getElementById('schQty').value='1';
+  document.getElementById('schRemark').value='';
+  document.getElementById('schProductDropdown').style.display='none';
+  _initSchedDropdowns();
+  openModal('modalSched');
+}
+
+function editSchedule(id){
+  const s=schedules.find(x=>x.id===id);
+  if(!s) return;
+  editingSchedId=id;
+  document.getElementById('modalSchedTitle').textContent='编辑排期';
+  _initSchedDropdowns();
+  document.getElementById('schProductSearch').value=s.productName||'';
+  document.getElementById('schProductSelect').value='';
+  document.getElementById('schProductDropdown').style.display='none';
+  document.getElementById('schDate').value=s.date;
+  document.getElementById('schPriority').value=s.priority||'normal';
+  document.getElementById('schStatus').value=s.status||'pending';
+  document.getElementById('schProductName').value=s.productName;
+  document.getElementById('schMaterial').value=s.material;
+  document.getElementById('schWeight').value=s.weight||'';
+  document.getElementById('schQty').value=s.qty||1;
+  document.getElementById('schMachine').value=s.machine||0;
+  document.getElementById('schRemark').value=s.remark||'';
+  openModal('modalSched');
+}
+
+function saveSchedule(){
+  const date=document.getElementById('schDate').value;
+  const productName=document.getElementById('schProductName').value.trim();
+  const material=document.getElementById('schMaterial').value;
+  const weight=parseFloat(document.getElementById('schWeight').value)||0;
+  const qty=parseInt(document.getElementById('schQty').value)||1;
+  const machine=parseInt(document.getElementById('schMachine').value)||0;
+  const priority=document.getElementById('schPriority').value;
+  const status=document.getElementById('schStatus').value;
+  const remark=document.getElementById('schRemark').value.trim();
+  if(!date){alert('请选择计划日期');return;}
+  if(!productName){alert('请输入产品名称');return;}
+  if(!material){alert('请选择材料');return;}
+  if(weight<=0){alert('请输入有效料重');return;}
+
+  const rec={date,productName,material,weight,qty,machine,priority,status,remark};
+  if(editingSchedId>=0){
+    const idx=schedules.findIndex(x=>x.id===editingSchedId);
+    if(idx>=0){ rec.id=editingSchedId; schedules[idx]=rec; }
+  } else {
+    rec.id=nextSchedId++;
+    schedules.push(rec);
+  }
+  saveAll();
+  closeModal('modalSched');
+  renderSchedule();
+}
+
+function deleteSchedule(id){
+  if(!confirm('确定删除此排期？')) return;
+  schedules=schedules.filter(s=>s.id!==id);
+  saveAll();
+  renderSchedule();
+}
+
+function markSchedulePrinting(id){
+  const s=schedules.find(x=>x.id===id);
+  if(s){ s.status='printing'; saveAll(); renderSchedule(); }
+}
+
+function markScheduleDone(id){
+  const s=schedules.find(x=>x.id===id);
+  if(s){ s.status='done'; saveAll(); renderSchedule(); }
+}
+
+function renderMaintenance(){
+  // 初始化筛选月份
+  const elMonth=document.getElementById('maintFilterMonth');
+  if(elMonth && !elMonth.value) elMonth.value=today().slice(0,7);
+  fillMaintMachineDropdowns();
+
+  const month=(document.getElementById('maintFilterMonth')?.value)||'';
+  const machineFilter=(document.getElementById('maintFilterMachine')?.value)||'';
+
+  let list=maintenance;
+  if(month) list=list.filter(m=>m.date&&m.date.startsWith(month));
+  if(machineFilter) list=list.filter(m=>m.machine==machineFilter);
+  list=[...list].sort((a,b)=>b.date.localeCompare(a.date));
+
+  const totCost=list.reduce((s,m)=>s+(m.cost||0),0);
+  const summaryEl=document.getElementById('maintSummary');
+  if(list.length){
+    summaryEl.style.display='block';
+    summaryEl.innerHTML=`共 <b>${list.length}</b> 条维修记录，合计支出：<b style="color:var(--r);font-size:15px">${fmtM(totCost)} 元</b>`;
+  } else {
+    summaryEl.style.display='none';
+  }
+
+  const typeTagMap={'日常维护':'tag-g','零件更换':'tag-y','故障维修':'tag-r','软件调试':'tag-y','耗材采购':'tag-g','其他':''};
+  let html='<table><tr><th>#</th><th>日期</th><th>机台</th><th>类型</th><th>维修描述</th><th>费用(元)</th><th>服务商</th><th>备注</th><th>操作</th></tr>';
+  if(!list.length){
+    html+='<tr><td colspan="9" style="padding:30px;color:var(--gray)">暂无维修记录，点击"+ 添加维修记录"</td></tr>';
+  } else {
+    list.forEach((m,i)=>{
+      const machLabel=m.machine&&m.machine>0?`#${m.machine} ${getMachineType(m.machine)}`:'通用';
+      const tag=typeTagMap[m.type]||'';
+      html+=`<tr>
+        <td>${i+1}</td>
+        <td>${m.date}</td>
+        <td style="font-size:12px">${machLabel}</td>
+        <td><span class="tag ${tag}">${m.type||'-'}</span></td>
+        <td style="text-align:left">${m.description||'-'}</td>
+        <td style="color:var(--r);font-weight:bold">${fmtM(m.cost)}</td>
+        <td style="font-size:12px;color:var(--gray)">${m.vendor||'-'}</td>
+        <td style="font-size:11px;color:var(--gray)">${m.remark||''}</td>
+        <td style="white-space:nowrap">
+          <button class="btn btn-p btn-sm" onclick="editMaintenance(${m.id})">编辑</button>
+          <button class="btn btn-r btn-sm" onclick="deleteMaintenance(${m.id})">删除</button>
+        </td></tr>`;
+    });
+  }
+  html+='</table>';
+  document.getElementById('maintTable').innerHTML=html;
+}
+
+let editingMaintId=-1;
+function openAddMaintenance(){
+  editingMaintId=-1;
+  document.getElementById('modalMaintTitle').textContent='添加维修记录';
+  document.getElementById('maintDate').value=today();
+  fillMaintMachineDropdowns();
+  document.getElementById('maintMachine').value='0';
+  document.getElementById('maintType').value='日常维护';
+  document.getElementById('maintCost').value='';
+  document.getElementById('maintDesc').value='';
+  document.getElementById('maintVendor').value='';
+  document.getElementById('maintRemark').value='';
+  openModal('modalMaintenance');
+}
+function editMaintenance(id){
+  const m=maintenance.find(x=>x.id===id);
+  if(!m) return;
+  editingMaintId=id;
+  document.getElementById('modalMaintTitle').textContent='编辑维修记录';
+  document.getElementById('maintDate').value=m.date;
+  fillMaintMachineDropdowns();
+  document.getElementById('maintMachine').value=m.machine||'0';
+  document.getElementById('maintType').value=m.type||'日常维护';
+  document.getElementById('maintCost').value=m.cost||'';
+  document.getElementById('maintDesc').value=m.description||'';
+  document.getElementById('maintVendor').value=m.vendor||'';
+  document.getElementById('maintRemark').value=m.remark||'';
+  openModal('modalMaintenance');
+}
+function saveMaintenance(){
+  const date=document.getElementById('maintDate').value;
+  const machine=parseInt(document.getElementById('maintMachine').value)||0;
+  const type=document.getElementById('maintType').value;
+  const cost=parseFloat(document.getElementById('maintCost').value)||0;
+  const description=document.getElementById('maintDesc').value.trim();
+  const vendor=document.getElementById('maintVendor').value.trim();
+  const remark=document.getElementById('maintRemark').value.trim();
+  if(!date){alert('请填写日期');return}
+  if(!description){alert('请填写维修描述');return}
+  const rec={date,machine,type,cost,description,vendor,remark};
+  if(editingMaintId>=0){
+    const idx=maintenance.findIndex(x=>x.id===editingMaintId);
+    if(idx>=0) maintenance[idx]={id:editingMaintId,...rec};
+  } else {
+    maintenance.push({id:nextMaintId++,...rec});
+  }
+  editingMaintId=-1;
+  saveAll(); closeModal('modalMaintenance'); renderMaintenance();
+}
+function deleteMaintenance(id){
+  if(!confirm('确定删除此维修记录？')) return;
+  maintenance=maintenance.filter(m=>m.id!==id);
+  saveAll(); renderMaintenance();
+}
+
+// 获取指定月份维修费用合计
+function getMonthMaintCost(month){
+  return maintenance.filter(m=>m.date&&m.date.startsWith(month)).reduce((s,m)=>s+(m.cost||0),0);
+}
+// 获取日期区间维修费用合计
+function getRangeMaintCost(fromDate,toDate){
+  return maintenance.filter(m=>m.date&&(!fromDate||m.date>=fromDate)&&(!toDate||m.date<=toDate)).reduce((s,m)=>s+(m.cost||0),0);
+}
+
+// ═══════════════════════════════════════════════════════
 // 报表导出 (带Excel样式)
 // ═══════════════════════════════════════════════════════
 function setupReport(){
   const dates=Object.keys(records).sort();
   const months=[...new Set(dates.map(d=>d.slice(0,7)))].sort();
   const years=[...new Set(dates.map(d=>d.slice(0,4)))].sort();
-  document.getElementById('expMonth').innerHTML=months.map(m=>`<option value="${m}">${m}</option>`).join('');
-  document.getElementById('expYear').innerHTML=years.map(y=>`<option value="${y}">${y}年</option>`).join('');
+  const expMonth=document.getElementById('expMonth');
+  const expYear=document.getElementById('expYear');
+  expMonth.innerHTML=months.length?months.map(m=>`<option value="${m}">${m}</option>`).join(''):'<option value="">暂无数据</option>';
+  expYear.innerHTML=years.length?years.map(y=>`<option value="${y}">${y}年</option>`).join(''):'<option value="">暂无数据</option>';
+  // 自定义范围：默认显示当月
+  const curMonth=today().slice(0,7);
+  const elFrom=document.getElementById('expFrom'), elTo=document.getElementById('expTo');
+  if(!elFrom.value) elFrom.value=curMonth+'-01';
+  if(!elTo.value) elTo.value=today();
+  updateRangeInfo();
+  if(!elFrom._hasChangeListener){
+    elFrom.addEventListener('change',updateRangeInfo);
+    elFrom._hasChangeListener=true;
+  }
+  if(!elTo._hasChangeListener){
+    elTo.addEventListener('change',updateRangeInfo);
+    elTo._hasChangeListener=true;
+  }
+}
+function updateRangeInfo(){
+  const from=document.getElementById('expFrom').value;
+  const to=document.getElementById('expTo').value;
+  const el=document.getElementById('expRangeInfo');
+  if(!from||!to||from>to){el.textContent='';return;}
+  const dates=Object.keys(records).filter(d=>d>=from&&d<=to&&!records[d]?.off);
+  const maint=maintenance.filter(m=>m.date&&m.date>=from&&m.date<=to);
+  el.textContent=`共 ${dates.length} 个工作日 · ${maint.length} 条维修记录`;
 }
 
 function getMonthSummary(month){
@@ -1030,7 +2151,139 @@ function getMonthSummary(month){
     dailyData.push({date:d,...s});
   });
   const exp=mat+elec+labor;
-  return {month, dates, days, revenue:rev, materialCost:mat, elecCost:elec, laborCost:labor, totalCost:exp, balance:rev-exp, avgUtil:days?utilSum/days:0, dailyData};
+  const maintCost=getMonthMaintCost(month);
+  return {month, dates, days, revenue:rev, materialCost:mat, elecCost:elec, laborCost:labor, totalCost:exp, maintCost, balance:rev-exp-maintCost, avgUtil:days?utilSum/days:0, dailyData};
+}
+
+function getDateRangeSummary(fromDate, toDate){
+  const dates=Object.keys(records).filter(d=>d>=fromDate&&d<=toDate).sort();
+  let rev=0,mat=0,elec=0,labor=0,days=0,utilSum=0;
+  const dailyData=[];
+  dates.forEach(d=>{
+    const s=getDaySummary(d);
+    if(s.isOff) return;
+    days++; rev+=s.revenue; mat+=s.materialCost; elec+=s.elecCost; labor+=s.laborCost; utilSum+=s.utilization;
+    dailyData.push({date:d,...s});
+  });
+  const exp=mat+elec+labor;
+  const maintCost=getRangeMaintCost(fromDate,toDate);
+  return {fromDate,toDate,dates,days,revenue:rev,materialCost:mat,elecCost:elec,laborCost:labor,totalCost:exp,maintCost,balance:rev-exp-maintCost,avgUtil:days?utilSum/days:0,dailyData};
+}
+
+function exportRange(){
+  const from=document.getElementById('expFrom').value;
+  const to=document.getElementById('expTo').value;
+  if(!from||!to){alert('请选择起止日期');return}
+  if(from>to){alert('开始日期不能晚于结束日期');return}
+  const rs=getDateRangeSummary(from,to);
+  if(!rs.days&&!rs.maintCost){alert('所选范围内无数据');return}
+  const wb=XLSX.utils.book_new();
+  const nc=11;
+  const label=`${from} ~ ${to}`;
+
+  // ── Sheet 1: 财务明细 ──
+  const rows=[
+    [`3D打印部门  ${label}  财务汇总报表`],
+    [`导出日期: ${today()}    |    工作天数: ${rs.days}天    |    机台数: ${S.machines}台    |    维修支出: ${rs.maintCost.toFixed(2)}元    |    净结余: ${rs.balance>=0?'+':''}${rs.balance.toFixed(2)} 元`],
+    [],
+    ['日期','开机台数','总产值(元)','材料成本(元)','电费(元)','人工(元)','生产支出(元)','维修费用(元)','净结余(元)','结余率','使用率'],
+  ];
+  rs.dailyData.forEach(d=>{
+    const dayMaint=maintenance.filter(m=>m.date===d.date).reduce((s,m)=>s+(m.cost||0),0);
+    const dayNetBal=d.balance-dayMaint;
+    rows.push([d.date,d.runningMachines,+d.revenue.toFixed(2),+d.materialCost.toFixed(2),+d.elecCost.toFixed(2),+d.laborCost.toFixed(2),+d.totalCost.toFixed(2),+dayMaint.toFixed(2),+dayNetBal.toFixed(2),d.revenue?+(dayNetBal/d.revenue).toFixed(4):0,+d.utilization.toFixed(4)]);
+  });
+  const totalR=rows.length;
+  rows.push(['合计',rs.days+'天',+rs.revenue.toFixed(2),+rs.materialCost.toFixed(2),+rs.elecCost.toFixed(2),+rs.laborCost.toFixed(2),+rs.totalCost.toFixed(2),+rs.maintCost.toFixed(2),+rs.balance.toFixed(2),rs.revenue?+(rs.balance/rs.revenue).toFixed(4):0,+rs.avgUtil.toFixed(4)]);
+
+  const ws1=XLSX.utils.aoa_to_sheet(rows);
+  ws1['!merges']=[{s:{r:0,c:0},e:{r:0,c:nc-1}},{s:{r:1,c:0},e:{r:1,c:nc-1}}];
+  ws1['!cols']=[{wch:12},{wch:10},{wch:14},{wch:14},{wch:10},{wch:10},{wch:14},{wch:14},{wch:14},{wch:10},{wch:10}];
+  _styleSheet(ws1,nc,0,1,3,4,totalR);
+  for(let r=4;r<totalR;r++){
+    const alt=(r-4)%2===1;
+    _sc(ws1,r,0,'data',alt); _sc(ws1,r,1,'data',alt);
+    for(let c=2;c<=8;c++) _sc(ws1,r,c,'money',alt);
+    _sc(ws1,r,9,'pct',alt); _sc(ws1,r,10,'pct',alt);
+    _balColor(ws1,r,8);
+  }
+  _sc(ws1,totalR,0,'total'); _sc(ws1,totalR,1,'total');
+  for(let c=2;c<=8;c++) _sc(ws1,totalR,c,'totalM');
+  _sc(ws1,totalR,9,'totalP'); _sc(ws1,totalR,10,'totalP');
+  _balColor(ws1,totalR,8);
+  XLSX.utils.book_append_sheet(wb,ws1,'财务明细');
+
+  // ── Sheet 2: 机器汇总 ──
+  const mc=5;
+  const machRows=[
+    [`3D打印  ${label}  机器运行汇总`],[],
+    ['机台','机型','总运行(h)','总产值(元)','平均使用率'],
+  ];
+  const machData={};
+  rs.dailyData.forEach(d=>{
+    if(!d.machineHours) return;
+    for(let i=1;i<=S.machines;i++){
+      if(!machData[i]) machData[i]={run:0,output:0,days:0};
+      const h=d.machineHours[i];
+      if(h){machData[i].run+=h.running; machData[i].days++;}
+    }
+  });
+  rs.dates.forEach(date=>{
+    const day=records[date];
+    if(!day||day.off) return;
+    (day.items||[]).forEach(it=>{
+      if(it.status==='running'&&machData[it.machine]) machData[it.machine].output+=(it.price||0)*(it.qty||1);
+    });
+  });
+  let mTotalRun=0,mTotalOut=0;
+  for(let i=1;i<=S.machines;i++){
+    const m=machData[i]||{run:0,output:0,days:0};
+    machRows.push([`#${i}`,getMachineType(i),+m.run.toFixed(1),+m.output.toFixed(2),m.days?+(m.run/(m.days*24)).toFixed(4):0]);
+    mTotalRun+=m.run; mTotalOut+=m.output;
+  }
+  const mTotalR=machRows.length;
+  machRows.push(['合计','',+mTotalRun.toFixed(1),+mTotalOut.toFixed(2),'']);
+  const ws2=XLSX.utils.aoa_to_sheet(machRows);
+  ws2['!merges']=[{s:{r:0,c:0},e:{r:0,c:mc-1}}];
+  ws2['!cols']=[{wch:8},{wch:18},{wch:14},{wch:14},{wch:12}];
+  _styleSheet(ws2,mc,0,-1,2,3,mTotalR);
+  for(let r=3;r<mTotalR;r++){
+    const alt=(r-3)%2===1;
+    _sc(ws2,r,0,'data',alt); _sc(ws2,r,1,'data',alt);
+    _sc(ws2,r,2,'money',alt); _sc(ws2,r,3,'money',alt); _sc(ws2,r,4,'pct',alt);
+  }
+  _sc(ws2,mTotalR,0,'total'); _sc(ws2,mTotalR,1,'total');
+  _sc(ws2,mTotalR,2,'totalM'); _sc(ws2,mTotalR,3,'totalM'); _sc(ws2,mTotalR,4,'total');
+  XLSX.utils.book_append_sheet(wb,ws2,'机器汇总');
+
+  // ── Sheet 3: 维修记录 ──
+  const mc3=6;
+  const maintRows=[
+    [`3D打印  ${label}  维修费用明细`],[],
+    ['日期','机台','类型','维修描述','费用(元)','服务商'],
+  ];
+  const rangeMaint=maintenance.filter(m=>m.date&&m.date>=from&&m.date<=to).sort((a,b)=>a.date.localeCompare(b.date));
+  rangeMaint.forEach(m=>{
+    const machLabel=m.machine&&m.machine>0?`#${m.machine} ${getMachineType(m.machine)}`:'通用';
+    maintRows.push([m.date,machLabel,m.type||'',m.description||'',+(m.cost||0),m.vendor||'']);
+  });
+  const mTR=maintRows.length;
+  const mTotC=rangeMaint.reduce((s,m)=>s+(m.cost||0),0);
+  maintRows.push(['合计','','','',+mTotC.toFixed(2),'']);
+  const ws3=XLSX.utils.aoa_to_sheet(maintRows);
+  ws3['!merges']=[{s:{r:0,c:0},e:{r:0,c:mc3-1}}];
+  ws3['!cols']=[{wch:12},{wch:16},{wch:12},{wch:30},{wch:12},{wch:16}];
+  _styleSheet(ws3,mc3,0,-1,2,3,mTR);
+  for(let r=3;r<mTR;r++){
+    const alt=(r-3)%2===1;
+    _sc(ws3,r,0,'data',alt);_sc(ws3,r,1,'data',alt);_sc(ws3,r,2,'data',alt);
+    _sc(ws3,r,3,'data',alt);_sc(ws3,r,4,'money',alt);_sc(ws3,r,5,'data',alt);
+  }
+  _sc(ws3,mTR,0,'total');_sc(ws3,mTR,1,'total');_sc(ws3,mTR,2,'total');
+  _sc(ws3,mTR,3,'total');_sc(ws3,mTR,4,'totalM');_sc(ws3,mTR,5,'total');
+  XLSX.utils.book_append_sheet(wb,ws3,'维修记录');
+
+  XLSX.writeFile(wb, `3D打印_${from}_${to}_自定义汇总.xlsx`);
 }
 
 // ── Excel样式工具 ──
@@ -1075,39 +2328,41 @@ function exportMonth(){
   if(!month){alert('请选择月份');return}
   const ms=getMonthSummary(month);
   const wb=XLSX.utils.book_new();
-  const nc=10;
+  const nc=11;
 
   // ── Sheet 1: 月度财务 ──
   const rows=[
     [`3D打印部门  ${month}  月度财务报表`],
-    [`导出日期: ${today()}    |    工作天数: ${ms.days}天    |    机台数: ${S.machines}台    |    月结余: ${ms.balance>=0?'+':''}${ms.balance.toFixed(2)} 元`],
+    [`导出日期: ${today()}    |    工作天数: ${ms.days}天    |    机台数: ${S.machines}台    |    维修支出: ${ms.maintCost.toFixed(2)}元    |    月净结余: ${ms.balance>=0?'+':''}${ms.balance.toFixed(2)} 元`],
     [],
-    ['日期','开机台数','总产值(元)','材料成本(元)','电费(元)','人工(元)','总支出(元)','结余(元)','结余率','使用率'],
+    ['日期','开机台数','总产值(元)','材料成本(元)','电费(元)','人工(元)','生产支出(元)','维修费用(元)','净结余(元)','结余率','使用率'],
   ];
   ms.dailyData.forEach(d=>{
-    rows.push([d.date, d.runningMachines, +d.revenue.toFixed(2), +d.materialCost.toFixed(2), +d.elecCost.toFixed(2), +d.laborCost.toFixed(2), +d.totalCost.toFixed(2), +d.balance.toFixed(2), d.revenue?+(d.balance/d.revenue).toFixed(4):0, +d.utilization.toFixed(4)]);
+    const dayMaint=maintenance.filter(m=>m.date===d.date).reduce((s,m)=>s+(m.cost||0),0);
+    const dayNetBal=d.balance-dayMaint;
+    rows.push([d.date, d.runningMachines, +d.revenue.toFixed(2), +d.materialCost.toFixed(2), +d.elecCost.toFixed(2), +d.laborCost.toFixed(2), +d.totalCost.toFixed(2), +dayMaint.toFixed(2), +dayNetBal.toFixed(2), d.revenue?+(dayNetBal/d.revenue).toFixed(4):0, +d.utilization.toFixed(4)]);
   });
   const totalR=rows.length;
-  rows.push(['合计', ms.days+'天', +ms.revenue.toFixed(2), +ms.materialCost.toFixed(2), +ms.elecCost.toFixed(2), +ms.laborCost.toFixed(2), +ms.totalCost.toFixed(2), +ms.balance.toFixed(2), ms.revenue?+(ms.balance/ms.revenue).toFixed(4):0, +ms.avgUtil.toFixed(4)]);
+  rows.push(['合计', ms.days+'天', +ms.revenue.toFixed(2), +ms.materialCost.toFixed(2), +ms.elecCost.toFixed(2), +ms.laborCost.toFixed(2), +ms.totalCost.toFixed(2), +ms.maintCost.toFixed(2), +ms.balance.toFixed(2), ms.revenue?+(ms.balance/ms.revenue).toFixed(4):0, +ms.avgUtil.toFixed(4)]);
 
   const ws1=XLSX.utils.aoa_to_sheet(rows);
   ws1['!merges']=[{s:{r:0,c:0},e:{r:0,c:nc-1}},{s:{r:1,c:0},e:{r:1,c:nc-1}}];
-  ws1['!cols']=[{wch:12},{wch:10},{wch:14},{wch:14},{wch:10},{wch:10},{wch:14},{wch:14},{wch:10},{wch:10}];
+  ws1['!cols']=[{wch:12},{wch:10},{wch:14},{wch:14},{wch:10},{wch:10},{wch:14},{wch:14},{wch:14},{wch:10},{wch:10}];
   _styleSheet(ws1,nc,0,1,3,4,totalR);
 
   for(let r=4;r<totalR;r++){
     const alt=(r-4)%2===1;
     _sc(ws1,r,0,'data',alt);
     _sc(ws1,r,1,'data',alt);
-    for(let c=2;c<=7;c++) _sc(ws1,r,c,'money',alt);
-    _sc(ws1,r,8,'pct',alt);
+    for(let c=2;c<=8;c++) _sc(ws1,r,c,'money',alt);
     _sc(ws1,r,9,'pct',alt);
-    _balColor(ws1,r,7);
+    _sc(ws1,r,10,'pct',alt);
+    _balColor(ws1,r,8);
   }
   _sc(ws1,totalR,0,'total'); _sc(ws1,totalR,1,'total');
-  for(let c=2;c<=7;c++) _sc(ws1,totalR,c,'totalM');
-  _sc(ws1,totalR,8,'totalP'); _sc(ws1,totalR,9,'totalP');
-  _balColor(ws1,totalR,7);
+  for(let c=2;c<=8;c++) _sc(ws1,totalR,c,'totalM');
+  _sc(ws1,totalR,9,'totalP'); _sc(ws1,totalR,10,'totalP');
+  _balColor(ws1,totalR,8);
 
   XLSX.utils.book_append_sheet(wb,ws1,'月度财务');
 
@@ -1161,6 +2416,33 @@ function exportMonth(){
 
   XLSX.utils.book_append_sheet(wb,ws2,'机器汇总');
 
+  // ── Sheet 3: 维修记录 ──
+  const mc3=6;
+  const maintRows=[
+    [`3D打印  ${month}  维修费用明细`],[],
+    ['日期','机台','类型','维修描述','费用(元)','服务商'],
+  ];
+  const monthMaint=maintenance.filter(m=>m.date&&m.date.startsWith(month)).sort((a,b)=>a.date.localeCompare(b.date));
+  monthMaint.forEach(m=>{
+    const machLabel=m.machine&&m.machine>0?`#${m.machine} ${getMachineType(m.machine)}`:'通用';
+    maintRows.push([m.date,machLabel,m.type||'',m.description||'',+(m.cost||0),m.vendor||'']);
+  });
+  const mTR=maintRows.length;
+  const mTotC=monthMaint.reduce((s,m)=>s+(m.cost||0),0);
+  maintRows.push(['合计','','','',+mTotC.toFixed(2),'']);
+  const ws3=XLSX.utils.aoa_to_sheet(maintRows);
+  ws3['!merges']=[{s:{r:0,c:0},e:{r:0,c:mc3-1}}];
+  ws3['!cols']=[{wch:12},{wch:16},{wch:12},{wch:30},{wch:12},{wch:16}];
+  _styleSheet(ws3,mc3,0,-1,2,3,mTR);
+  for(let r=3;r<mTR;r++){
+    const alt=(r-3)%2===1;
+    _sc(ws3,r,0,'data',alt);_sc(ws3,r,1,'data',alt);_sc(ws3,r,2,'data',alt);
+    _sc(ws3,r,3,'data',alt);_sc(ws3,r,4,'money',alt);_sc(ws3,r,5,'data',alt);
+  }
+  _sc(ws3,mTR,0,'total');_sc(ws3,mTR,1,'total');_sc(ws3,mTR,2,'total');
+  _sc(ws3,mTR,3,'total');_sc(ws3,mTR,4,'totalM');_sc(ws3,mTR,5,'total');
+  XLSX.utils.book_append_sheet(wb,ws3,'维修记录');
+
   XLSX.writeFile(wb, `3D打印_${month}_月度汇总.xlsx`);
 }
 
@@ -1168,44 +2450,45 @@ function exportYear(){
   const year=document.getElementById('expYear').value;
   if(!year){alert('请选择年份');return}
   const wb=XLSX.utils.book_new();
-  const nc=10;
+  const nc=11;
 
   const rows=[
     [`3D打印部门  ${year}年  年度汇总报表`],
     [`导出日期: ${today()}`],
     [],
-    ['月份','工作天数','总产值(元)','材料成本(元)','电费(元)','人工(元)','总支出(元)','结余(元)','结余率','平均使用率']
+    ['月份','工作天数','总产值(元)','材料成本(元)','电费(元)','人工(元)','生产支出(元)','维修费用(元)','净结余(元)','结余率','平均使用率']
   ];
-  let yRev=0,yMat=0,yElec=0,yLab=0,yDays=0,yUtil=0;
+  let yRev=0,yMat=0,yElec=0,yLab=0,yMaint=0,yDays=0,yUtil=0;
   for(let m=1;m<=12;m++){
     const key=`${year}-${String(m).padStart(2,'0')}`;
     const ms=getMonthSummary(key);
     if(!ms.days) continue;
-    yRev+=ms.revenue; yMat+=ms.materialCost; yElec+=ms.elecCost; yLab+=ms.laborCost; yDays+=ms.days; yUtil+=ms.avgUtil*ms.days;
-    rows.push([key, ms.days, +ms.revenue.toFixed(2), +ms.materialCost.toFixed(2), +ms.elecCost.toFixed(2), +ms.laborCost.toFixed(2), +ms.totalCost.toFixed(2), +ms.balance.toFixed(2), ms.revenue?+(ms.balance/ms.revenue).toFixed(4):0, +ms.avgUtil.toFixed(4)]);
+    yRev+=ms.revenue; yMat+=ms.materialCost; yElec+=ms.elecCost; yLab+=ms.laborCost; yMaint+=ms.maintCost; yDays+=ms.days; yUtil+=ms.avgUtil*ms.days;
+    rows.push([key, ms.days, +ms.revenue.toFixed(2), +ms.materialCost.toFixed(2), +ms.elecCost.toFixed(2), +ms.laborCost.toFixed(2), +ms.totalCost.toFixed(2), +ms.maintCost.toFixed(2), +ms.balance.toFixed(2), ms.revenue?+(ms.balance/ms.revenue).toFixed(4):0, +ms.avgUtil.toFixed(4)]);
   }
   const yExp=yMat+yElec+yLab;
+  const yNetBal=yRev-yExp-yMaint;
   const totalR=rows.length;
-  rows.push(['年度合计', yDays, +yRev.toFixed(2), +yMat.toFixed(2), +yElec.toFixed(2), +yLab.toFixed(2), +yExp.toFixed(2), +(yRev-yExp).toFixed(2), yRev?+((yRev-yExp)/yRev).toFixed(4):0, yDays?+(yUtil/yDays).toFixed(4):0]);
+  rows.push(['年度合计', yDays, +yRev.toFixed(2), +yMat.toFixed(2), +yElec.toFixed(2), +yLab.toFixed(2), +yExp.toFixed(2), +yMaint.toFixed(2), +yNetBal.toFixed(2), yRev?+(yNetBal/yRev).toFixed(4):0, yDays?+(yUtil/yDays).toFixed(4):0]);
 
   const ws=XLSX.utils.aoa_to_sheet(rows);
   ws['!merges']=[{s:{r:0,c:0},e:{r:0,c:nc-1}},{s:{r:1,c:0},e:{r:1,c:nc-1}}];
-  ws['!cols']=[{wch:10},{wch:10},{wch:14},{wch:14},{wch:10},{wch:10},{wch:14},{wch:14},{wch:10},{wch:12}];
+  ws['!cols']=[{wch:10},{wch:10},{wch:14},{wch:14},{wch:10},{wch:10},{wch:14},{wch:14},{wch:14},{wch:10},{wch:12}];
   _styleSheet(ws,nc,0,1,3,4,totalR);
 
   for(let r=4;r<totalR;r++){
     const alt=(r-4)%2===1;
     _sc(ws,r,0,'data',alt);
     _sc(ws,r,1,'data',alt);
-    for(let c=2;c<=7;c++) _sc(ws,r,c,'money',alt);
-    _sc(ws,r,8,'pct',alt);
+    for(let c=2;c<=8;c++) _sc(ws,r,c,'money',alt);
     _sc(ws,r,9,'pct',alt);
-    _balColor(ws,r,7);
+    _sc(ws,r,10,'pct',alt);
+    _balColor(ws,r,8);
   }
   _sc(ws,totalR,0,'total'); _sc(ws,totalR,1,'total');
-  for(let c=2;c<=7;c++) _sc(ws,totalR,c,'totalM');
-  _sc(ws,totalR,8,'totalP'); _sc(ws,totalR,9,'totalP');
-  _balColor(ws,totalR,7);
+  for(let c=2;c<=8;c++) _sc(ws,totalR,c,'totalM');
+  _sc(ws,totalR,9,'totalP'); _sc(ws,totalR,10,'totalP');
+  _balColor(ws,totalR,8);
 
   XLSX.utils.book_append_sheet(wb,ws,'年度汇总');
   XLSX.writeFile(wb, `3D打印_${year}年_年度汇总.xlsx`);
@@ -1225,19 +2508,20 @@ function saveSettings(){
   S.machines=parseInt(document.getElementById('sMachines').value)||12;
   S.elecPerMachine=parseFloat(document.getElementById('sElec').value)||1.5;
   S.laborPerDay=parseFloat(document.getElementById('sLabor').value)||220;
-  S.lossRate=parseFloat(document.getElementById('sLoss').value)||1.2;
+  S.lossRate=Math.max(1, parseFloat(document.getElementById('sLoss').value)||1.2);
   S.profitRate=parseFloat(document.getElementById('sProfit').value)||40;
   saveAll(); alert('设置已保存');
 }
 
 // 导出/导入JSON
 function exportAllData(){
-  const data={settings:S, materials, products, records, exportDate:new Date().toISOString()};
+  const data={settings:S, materials, products, records, maintenance, inventory, stockInLogs, schedules, exportDate:new Date().toISOString()};
   const blob=new Blob([JSON.stringify(data,null,2)],{type:'application/json'});
   const a=document.createElement('a');
   a.href=URL.createObjectURL(blob);
   a.download=`3D打印数据备份_${today()}.json`;
   a.click();
+  setTimeout(()=>URL.revokeObjectURL(a.href),100);
 }
 function importAllData(e){
   const file=e.target.files[0];
@@ -1246,10 +2530,22 @@ function importAllData(e){
   reader.onload=async ev=>{
     try{
       const data=JSON.parse(ev.target.result);
+      if(typeof data !== 'object' || data === null || Array.isArray(data)) throw new Error('数据格式错误，需要JSON对象');
+      if(data.materials && !Array.isArray(data.materials)) throw new Error('materials 必须是数组');
+      if(data.products && !Array.isArray(data.products)) throw new Error('products 必须是数组');
+      if(data.records && (typeof data.records !== 'object' || Array.isArray(data.records))) throw new Error('records 格式错误');
+      if(data.maintenance && !Array.isArray(data.maintenance)) throw new Error('maintenance 必须是数组');
+      if(data.inventory && (typeof data.inventory !== 'object' || Array.isArray(data.inventory))) throw new Error('inventory 格式错误');
+      if(data.stockInLogs && !Array.isArray(data.stockInLogs)) throw new Error('stockInLogs 必须是数组');
+      if(data.schedules && !Array.isArray(data.schedules)) throw new Error('schedules 必须是数组');
       if(data.settings) S=data.settings;
       if(data.materials) { materials=data.materials; nextMatId=Math.max(0,...materials.map(m=>m.id))+1; }
       if(data.products) { products=data.products; nextProdId=products.length?Math.max(0,...products.map(p=>p.id))+1:1; }
       if(data.records) records=data.records;
+      if(data.maintenance) { maintenance=data.maintenance; nextMaintId=maintenance.length?Math.max(0,...maintenance.map(m=>m.id))+1:1; }
+      if(data.inventory) inventory=data.inventory;
+      if(data.stockInLogs) { stockInLogs=data.stockInLogs; nextStockInId=stockInLogs.length?Math.max(0,...stockInLogs.map(l=>l.id))+1:1; }
+      if(data.schedules) { schedules=data.schedules; nextSchedId=schedules.length?Math.max(0,...schedules.map(s=>s.id))+1:1; }
       await pushNow();
       alert('数据导入成功！'); location.reload();
     }catch(err){alert('导入失败: '+err.message)}
@@ -1259,7 +2555,8 @@ function importAllData(e){
 async function clearAllData(){
   if(!confirm('确定清空所有数据？此操作不可恢复！')) return;
   S={machines:12, elecPerMachine:1.5, laborPerDay:220, lossRate:1.2, profitRate:40};
-  materials=[]; products=[]; records={};
+  materials=[]; products=[]; records={}; maintenance=[]; inventory={}; stockInLogs=[]; schedules=[];
+  nextMatId=1; nextProdId=1; nextMaintId=1; nextStockInId=1; nextSchedId=1;
   await pushNow();
   location.reload();
 }
@@ -1269,12 +2566,17 @@ async function clearAllData(){
 // ═══════════════════════════════════════════════════════
 async function pullFromServer(){
   const res=await fetch('/api/data');
+  if(!res.ok) throw new Error('服务器返回 ' + res.status);
   const data=await res.json();
   if(data._version) _serverVer=data._version;
   if(data.settings) { S=data.settings; if(S.machines<12){S.machines=12;} }
   if(data.materials&&data.materials.length) { materials=data.materials; nextMatId=Math.max(0,...materials.map(m=>m.id))+1; }
   if(data.products) { products=data.products; nextProdId=products.length?Math.max(0,...products.map(p=>p.id))+1:1; }
   if(data.records) records=data.records;
+  if(data.maintenance) { maintenance=data.maintenance; nextMaintId=maintenance.length?Math.max(0,...maintenance.map(m=>m.id))+1:1; }
+  if(data.inventory) inventory=data.inventory;
+  if(data.stockInLogs) { stockInLogs=data.stockInLogs; nextStockInId=stockInLogs.length?Math.max(0,...stockInLogs.map(l=>l.id))+1:1; }
+  if(data.schedules) { schedules=data.schedules; nextSchedId=schedules.length?Math.max(0,...schedules.map(s=>s.id))+1:1; }
 }
 
 function reRenderCurrent(){
@@ -1286,6 +2588,9 @@ function reRenderCurrent(){
   else if(p==='machines') renderMachinePage();
   else if(p==='materials') renderMaterials();
   else if(p==='products') renderProducts();
+  else if(p==='maintenance') renderMaintenance();
+  else if(p==='warehouse') renderWarehouse();
+  else if(p==='schedule') renderSchedule();
   else if(p==='report') setupReport();
   else if(p==='settings') loadSettings();
 }
@@ -1325,7 +2630,30 @@ function formatRemaining(min){
 
 function renderLiveCard(machineId){
   const ps = liveStatus[machineId];
-  if(!ps || !ps.connected) return null;
+  if(!ps) return null;
+
+  // ── 离线状态 ──
+  if(!ps.connected){
+    const isFF = machineId >= 6 && machineId <= 10;
+    const errText = ps.error || '未连接';
+    const isScanning = errText.includes('搜索');
+    let html = `<div class="machine-card idle">`;
+    html += `<div class="m-no">#${machineId}<span class="offline-badge">离线</span></div>`;
+    html += `<div class="m-type">${getMachineType(machineId)}</div>`;
+    html += `<span class="m-status idle">离线</span>`;
+    html += `<div class="m-product" style="color:var(--r);font-size:10px;margin-top:2px">${escHtml(errText)}</div>`;
+    if(isFF){
+      if(isScanning){
+        html += `<div style="margin-top:5px;font-size:10px;color:var(--gray)">&#128269; 扫描中，请稍候...</div>`;
+      } else {
+        html += `<div style="margin-top:5px"><button onclick="rescanPrinter(${machineId},this)" style="font-size:10px;padding:2px 10px;border:1px solid var(--c1);border-radius:4px;background:#fff;color:var(--c1);cursor:pointer">&#128269; 重新搜索</button></div>`;
+      }
+    }
+    html += `</div>`;
+    return html;
+  }
+
+  // ── 在线状态 ──
   const stClass = getBambuStateClass(ps.gcodeState);
   const stText = getBambuStateText(ps.gcodeState);
   const fileName = ps.gcodeFile ? ps.gcodeFile.replace(/\.gcode\.3mf$/i,'').replace(/\.3mf$/i,'').replace(/\.gcode$/i,'') : '';
@@ -1334,7 +2662,7 @@ function renderLiveCard(machineId){
   html += `<div class="m-type">${getMachineType(machineId)}</div>`;
   html += `<span class="m-status ${stClass}">${stText}</span>`;
   if(ps.gcodeState==='RUNNING'){
-    html += `<div class="m-product" title="${fileName}">${fileName||'打印中'}</div>`;
+    html += `<div class="m-product" title="${escHtml(fileName)}">${escHtml(fileName)||'打印中'}</div>`;
     html += `<div class="m-progress"><div class="m-progress-bar" style="width:${ps.printProgress}%"></div></div>`;
     html += `<div class="m-live"><span class="live-dot"></span>${ps.printProgress}%`;
     const rem = formatRemaining(ps.remainingTime);
@@ -1342,7 +2670,7 @@ function renderLiveCard(machineId){
     if(ps.totalLayers>0) html += ` · ${ps.layerNum}/${ps.totalLayers}层`;
     html += `</div>`;
   } else if(ps.gcodeState==='FINISH'){
-    html += `<div class="m-product" title="${fileName}">${fileName||'完成'}</div>`;
+    html += `<div class="m-product" title="${escHtml(fileName)}">${escHtml(fileName)||'完成'}</div>`;
   } else {
     html += `<div class="m-product">-</div>`;
   }
@@ -1353,7 +2681,144 @@ function renderLiveCard(machineId){
   return html;
 }
 
+async function rescanPrinter(id, btn){
+  if(btn){ btn.disabled=true; btn.textContent='搜索中...'; }
+  try{
+    await fetch(`/api/printers/${id}/rescan`, {method:'POST'});
+  }catch(e){
+    if(btn){ btn.disabled=false; btn.textContent='重新搜索'; }
+  }
+  setTimeout(pollPrinterStatus, 500);
+}
+
+async function rescanAllOffline(){
+  try{ await fetch('/api/printers/rescan-all', {method:'POST'}); }catch(e){}
+  setTimeout(pollPrinterStatus, 500);
+}
+
+// ─── 耗材报警系统 ───────────────────────────────────────
+const _activeAlerts = new Map(); // key → DOM el
+
+function _playAlertBeep(critical){
+  try{
+    const ctx = new (window.AudioContext||window.webkitAudioContext)();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.connect(gain); gain.connect(ctx.destination);
+    osc.type = 'sine';
+    if(critical){
+      osc.frequency.setValueAtTime(880, ctx.currentTime);
+      osc.frequency.setValueAtTime(660, ctx.currentTime + 0.18);
+      osc.frequency.setValueAtTime(880, ctx.currentTime + 0.36);
+    } else {
+      osc.frequency.setValueAtTime(660, ctx.currentTime);
+    }
+    gain.gain.setValueAtTime(0.25, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.55);
+    osc.start(ctx.currentTime); osc.stop(ctx.currentTime + 0.6);
+  }catch(e){}
+}
+
+function _showAlert(key, critical, title, body, hint){
+  if(_activeAlerts.has(key)) return;
+  const container = document.getElementById('filament-alerts');
+  if(!container) return;
+  const color = critical ? 'var(--r)' : '#f59e0b';
+  const icon  = critical ? '🚨' : '⚠️';
+  const el = document.createElement('div');
+  el.className = 'f-alert';
+  el.style.border = `2px solid ${color}`;
+  el.innerHTML =
+    `<div class="f-alert-head">` +
+    `<span class="f-alert-title" style="color:${color}">${icon} ${title}</span>` +
+    `<button class="f-alert-dismiss" onclick="_dismissAlert('${key}')">×</button></div>` +
+    (body ? `<div class="f-alert-body">${body}</div>` : '') +
+    (hint ? `<div class="f-alert-hint">${hint}</div>` : '');
+  container.appendChild(el);
+  _activeAlerts.set(key, el);
+  _playAlertBeep(critical);
+}
+
+function _removeAlert(key){
+  const el = _activeAlerts.get(key);
+  if(el && el.parentNode) el.parentNode.removeChild(el);
+  _activeAlerts.delete(key);
+}
+
+function _dismissAlert(key){
+  const el = _activeAlerts.get(key);
+  if(el){ el.style.opacity='0'; el.style.transform='translateX(30px)'; }
+  setTimeout(()=>_removeAlert(key), 200);
+  // 记录本次dismiss避免立刻重弹（清除后在下次状态变化才重新触发）
+  _dismissedKeys.add(key);
+}
+const _dismissedKeys = new Set();
+
+function checkFilamentAlerts(){
+  for(const [id, ps] of Object.entries(liveStatus)){
+    const mid = parseInt(id);
+    if(!ps || !ps.connected) continue;
+
+    // ── Bambu AMS 余量监测 ──────────────────────────────
+    const remain = ps.activeTrayRemain; // -1 = 未知, 0-100 = %
+    if(remain !== undefined && remain >= 0){
+      const mat   = ps.liveMaterial || '耗材';
+      const critK = `${mid}_filament_out`;
+      const warnK = `${mid}_filament_low`;
+
+      if(remain === 0 && ps.gcodeState !== 'IDLE' && ps.gcodeState !== 'FINISH'){
+        if(!_dismissedKeys.has(critK))
+          _showAlert(critK, true, `#${mid} 耗材耗尽`, `${mat} 剩余 0%，打印已暂停`, '请更换耗材后继续打印');
+        _removeAlert(warnK); // 升级后移除低耗预警
+      } else {
+        // 条件解除（换料后 remain > 0）
+        if(remain > 0){ _removeAlert(critK); _dismissedKeys.delete(critK); }
+        if(remain > 15){ _removeAlert(warnK); _dismissedKeys.delete(warnK); }
+        if(remain > 0 && remain <= 15 && ps.gcodeState === 'RUNNING'){
+          if(!_dismissedKeys.has(warnK))
+            _showAlert(warnK, false, `#${mid} 耗材不足`, `${mat} 仅剩 ${remain}%`, '请准备更换耗材');
+        }
+      }
+    }
+
+    // ── 打印失败报警（所有设备） ────────────────────────
+    const failK = `${mid}_failed`;
+    if(ps.gcodeState === 'FAILED'){
+      if(!_dismissedKeys.has(failK))
+        _showAlert(failK, true, `#${mid} 打印失败`, ps.gcodeFile || '', '请检查打印机状态');
+    } else {
+      _removeAlert(failK); _dismissedKeys.delete(failK);
+    }
+
+    // ── FlashForge / 任意设备 ERROR 状态 ───────────────
+    const errK = `${mid}_error`;
+    if(ps.gcodeState === 'ERROR'){
+      if(!_dismissedKeys.has(errK))
+        _showAlert(errK, true, `#${mid} 打印异常`, ps.error || '', '请检查打印机状态');
+    } else {
+      _removeAlert(errK); _dismissedKeys.delete(errK);
+    }
+
+    // ── FlashForge (#6-#10) 暂停 = 耗材用完或需人工干预 ──
+    if(mid >= 6 && mid <= 10){
+      const pauseK = `${mid}_ff_pause`;
+      if(ps.gcodeState === 'PAUSE'){
+        if(!_dismissedKeys.has(pauseK))
+          _showAlert(pauseK, true, `#${mid} 打印已暂停`,
+            '检测到打印机暂停，常见原因：耗材用完',
+            '请检查耗材，装料后在设备上继续打印');
+      } else {
+        _removeAlert(pauseK);
+        // 恢复打印后重新允许下次弹出
+        if(ps.gcodeState === 'RUNNING') _dismissedKeys.delete(pauseK);
+      }
+    }
+  }
+}
+// ────────────────────────────────────────────────────────
+
 function updateLiveCards(){
+  checkFilamentAlerts();
   // Update dashboard machine cards if visible
   document.querySelectorAll('.machine-card[data-live-id]').forEach(card => {
     const mid = parseInt(card.dataset.liveId);
@@ -1376,6 +2841,7 @@ async function boot(){
     console.log('服务器未连接，使用默认数据');
     updateSyncUI('err');
   }
+  updateDashCustomInputs();
   renderDashboard();
 
   // 拉取打印机实时状态
@@ -1383,6 +2849,9 @@ async function boot(){
 
   // 每3秒检查服务器是否有新数据（其他用户的修改）
   setInterval(async()=>{
+    // 有未保存修改 或 模态框打开时跳过拉取，防止覆盖用户输入
+    if(_dirty) return;
+    if(document.querySelector('.modal-bg.show')) return;
     try{
       const res=await fetch('/api/version');
       const {version}=await res.json();
@@ -1404,7 +2873,16 @@ async function boot(){
     document.querySelectorAll('.live-timer').forEach(el => {
       const start = parseInt(el.dataset.start);
       if (!start) return;
-      const elapsed = (Date.now() - start) / 1000;
+      // 若打印机实时状态已不是RUNNING，停止计时（显示静止时间，不再跳动）
+      const machineId = parseInt(el.dataset.machine);
+      const live = machineId ? liveStatus[machineId] : null;
+      const isStillRunning = !live || !live.connected || live.gcodeState === 'RUNNING' || live.gcodeState === 'UNKNOWN';
+      if (isStillRunning && el.dataset.frozenMs) { delete el.dataset.frozenMs; el.style.color = ''; }
+      const elapsed = ((isStillRunning ? Date.now() : (el.dataset.frozenMs ? start + parseInt(el.dataset.frozenMs) : Date.now())) - start) / 1000;
+      if (!isStillRunning && !el.dataset.frozenMs) {
+        el.dataset.frozenMs = Date.now() - start; // 记录停止时的毫秒数
+        el.style.color = 'var(--gray)'; // 变灰表示已停止
+      }
       const h = Math.floor(elapsed / 3600);
       const m = Math.floor((elapsed % 3600) / 60);
       const s = Math.floor(elapsed % 60);
