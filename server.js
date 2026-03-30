@@ -1366,6 +1366,7 @@ function startPrinterConnections() {
 // ═══════════════════════════════════════════════════════
 // 服务器间双向同步
 // ═══════════════════════════════════════════════════════
+let _remotePrinterStatus = null; // 从机：从主机同步来的打印机状态
 const _syncConfig = _config.sync || {};
 const _syncEnabled = _syncConfig.enabled === true;
 const _syncServerId = _syncConfig.serverId || 'server-' + crypto.randomBytes(4).toString('hex');
@@ -1806,7 +1807,8 @@ const server = http.createServer((req, res) => {
   }
   else if (req.url === '/api/printers' && req.method === 'GET') {
     res.writeHead(200, {'Content-Type': 'application/json; charset=utf-8'});
-    res.end(JSON.stringify(printerStatus));
+    const statusToReturn = (_role === 'slave') ? (_remotePrinterStatus || {}) : printerStatus;
+    res.end(JSON.stringify(statusToReturn));
   }
   else if (req.url.startsWith('/api/printers/') && req.url.endsWith('/rescan') && req.method === 'POST') {
     const id = parseInt(req.url.split('/')[3]);
