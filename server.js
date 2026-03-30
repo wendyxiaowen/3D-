@@ -1909,6 +1909,14 @@ const server = http.createServer((req, res) => {
       }
     });
   }
+  else if (req.url === '/api/reload' && req.method === 'POST') {
+    _cachedData = null;
+    loadData();
+    dataVersion = Date.now();
+    console.log('[重载] data.json 已重新加载');
+    res.writeHead(200, {'Content-Type': 'application/json; charset=utf-8'});
+    res.end(JSON.stringify({ ok: true, message: 'data.json 已重新加载' }));
+  }
   else if (req.url === '/api/sync/status' && req.method === 'GET') {
     res.writeHead(200, {'Content-Type': 'application/json; charset=utf-8'});
     res.end(JSON.stringify({
