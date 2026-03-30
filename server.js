@@ -1440,7 +1440,6 @@ function applyRemoteSnapshot(snap) {
   if (snap.materials   !== undefined) data.materials   = snap.materials;
   data._snapshotUpdatedAt = snap.version;
   saveData(data);
-  dataVersion = Date.now();
   console.log(`[同步] 快照已更新 v${snap.version} (${new Date(snap.version).toLocaleTimeString()})`);
 }
 
@@ -1606,12 +1605,13 @@ async function doSync() {
         console.log(`[同步] 拉取并合并 ${pullMerged} 条变更`);
       }
     }
+    // 2. PUSH：推送本地变更到对方（在应用远端快照前采集，避免回传对方数据）
+    const localChanges = getChangesSince(_syncLastTime);
+
+    // 3. 应用远端快照（在采集本地变更后执行）
     if (remoteData.snapshot) {
       applyRemoteSnapshot(remoteData.snapshot);
     }
-
-    // 2. PUSH：推送本地变更到对方
-    const localChanges = getChangesSince(_syncLastTime);
     if (localChanges.count > 0 || localChanges.snapshot) {
       const pushData = JSON.stringify(localChanges);
       const pushRes = await httpRequest({
@@ -1842,7 +1842,14 @@ const server = http.createServer((req, res) => {
             }
           }
         }
-        data._snapshotUpdatedAt = Date.now();
+        // 仅当快照字段有变化时才更新版本号，避免每次保存都触发全量快照推送
+        const prev = _cachedData || {};
+        const snapChanged = JSON.stringify(data.inventory) !== JSON.stringify(prev.inventory) ||
+          JSON.stringify(data.stockInLogs) !== JSON.stringify(prev.stockInLogs) ||
+          JSON.stringify(data.products) !== JSON.stringify(prev.products) ||
+          JSON.stringify(data.schedules) !== JSON.stringify(prev.schedules) ||
+          JSON.stringify(data.materials) !== JSON.stringify(prev.materials);
+        if (snapChanged) data._snapshotUpdatedAt = Date.now();
         saveData(data);
         res.writeHead(200, {'Content-Type': 'application/json'});
         res.end(JSON.stringify({ok: true, version: dataVersion}));
