@@ -21,7 +21,7 @@
     "enabled": true,
     "serverId": "server-A",
     "peer": {
-      "host": "192.168.3.20",
+      "host": "192.168.3.48",
       "port": 3000
     },
     "intervalMs": 30000
