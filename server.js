@@ -1810,6 +1810,24 @@ const server = http.createServer((req, res) => {
     const statusToReturn = (_role === 'slave') ? (_remotePrinterStatus || {}) : printerStatus;
     res.end(JSON.stringify(statusToReturn));
   }
+  else if (req.url === '/api/printers/push' && req.method === 'POST') {
+    // 从机专用：接收主机推送的打印机状态
+    const chunks = [];
+    req.on('data', chunk => chunks.push(chunk));
+    req.on('end', () => {
+      try {
+        const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        if (body && body.printerStatus) {
+          _remotePrinterStatus = body.printerStatus;
+        }
+        res.writeHead(200, {'Content-Type': 'application/json'});
+        res.end(JSON.stringify({ ok: true }));
+      } catch(e) {
+        res.writeHead(400, {'Content-Type': 'application/json'});
+        res.end(JSON.stringify({ error: e.message }));
+      }
+    });
+  }
   else if (req.url.startsWith('/api/printers/') && req.url.endsWith('/rescan') && req.method === 'POST') {
     const id = parseInt(req.url.split('/')[3]);
     if (scanTriggers[id]) {
