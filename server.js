@@ -121,6 +121,10 @@ function loadData() {
   if (_cachedData) return JSON.parse(JSON.stringify(_cachedData));
   try {
     const data = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));
+    if (!data._snapshotUpdatedAt) {
+      try { data._snapshotUpdatedAt = fs.statSync(DATA_FILE).mtimeMs; }
+      catch(e) { data._snapshotUpdatedAt = Date.now(); }
+    }
     _cachedData = data;
     return JSON.parse(JSON.stringify(data));
   }
@@ -1408,7 +1412,36 @@ function getChangesSince(since) {
       }
     }
   }
-  return { serverId: _syncServerId, timestamp: Date.now(), changes, count };
+  const result = { serverId: _syncServerId, timestamp: Date.now(), changes, count };
+  const snapshotVer = data._snapshotUpdatedAt || 0;
+  if (snapshotVer > since) {
+    result.snapshot = {
+      version:     snapshotVer,
+      inventory:   data.inventory   || {},
+      stockInLogs: data.stockInLogs || [],
+      products:    data.products    || [],
+      schedules:   data.schedules   || [],
+      materials:   data.materials   || []
+    };
+  }
+  return result;
+}
+
+// 应用远端快照（inventory/stockInLogs/products/schedules/materials）
+function applyRemoteSnapshot(snap) {
+  if (!snap || !snap.version) return;
+  const data = _cachedData ? _cachedData : loadData();
+  const localVer = data._snapshotUpdatedAt || 0;
+  if (snap.version <= localVer) return; // 本地更新，跳过
+  if (snap.inventory   !== undefined) data.inventory   = snap.inventory;
+  if (snap.stockInLogs !== undefined) data.stockInLogs = snap.stockInLogs;
+  if (snap.products    !== undefined) data.products    = snap.products;
+  if (snap.schedules   !== undefined) data.schedules   = snap.schedules;
+  if (snap.materials   !== undefined) data.materials   = snap.materials;
+  data._snapshotUpdatedAt = snap.version;
+  saveData(data);
+  dataVersion = Date.now();
+  console.log(`[同步] 快照已更新 v${snap.version} (${new Date(snap.version).toLocaleTimeString()})`);
 }
 
 // 合并远程变更到本地
@@ -1573,10 +1606,13 @@ async function doSync() {
         console.log(`[同步] 拉取并合并 ${pullMerged} 条变更`);
       }
     }
+    if (remoteData.snapshot) {
+      applyRemoteSnapshot(remoteData.snapshot);
+    }
 
     // 2. PUSH：推送本地变更到对方
     const localChanges = getChangesSince(_syncLastTime);
-    if (localChanges.count > 0) {
+    if (localChanges.count > 0 || localChanges.snapshot) {
       const pushData = JSON.stringify(localChanges);
       const pushRes = await httpRequest({
         hostname: _syncPeer.host,
@@ -1806,6 +1842,7 @@ const server = http.createServer((req, res) => {
             }
           }
         }
+        data._snapshotUpdatedAt = Date.now();
         saveData(data);
         res.writeHead(200, {'Content-Type': 'application/json'});
         res.end(JSON.stringify({ok: true, version: dataVersion}));
@@ -1901,6 +1938,9 @@ const server = http.createServer((req, res) => {
           return;
         }
         const result = mergeRemoteChanges(body.changes, body.serverId);
+        if (body.snapshot) {
+          applyRemoteSnapshot(body.snapshot);
+        }
         res.writeHead(200, {'Content-Type': 'application/json; charset=utf-8'});
         res.end(JSON.stringify({ ok: true, merged: result.merged, skipped: result.skipped }));
       } catch(e) {
