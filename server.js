@@ -1597,6 +1597,20 @@ async function doSync() {
     _syncLastTime = syncStartTime;
     saveSyncState();
 
+    // 4. 推送打印机状态到从机（仅主机执行）
+    if (_role === 'master') {
+      const statusPayload = JSON.stringify({ printerStatus });
+      httpRequest({
+        hostname: _syncPeer.host,
+        port: _syncPeer.port || 3000,
+        path: '/api/printers/push',
+        method: 'POST',
+        headers: { ...baseHeaders, 'Content-Length': Buffer.byteLength(statusPayload) }
+      }, statusPayload).catch(e => {
+        console.warn('[同步] 推送打印机状态失败:', e.message);
+      });
+    }
+
     // 重置失败计数和间隔
     if (_syncConsecutiveFailures > 0) {
       console.log('[同步] 连接恢复');
