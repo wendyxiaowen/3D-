@@ -3,12 +3,50 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const tls = require('tls');
+const crypto = require('crypto');
 
 const PORT = 3000;
 const DATA_FILE = path.join(__dirname, 'data.json');
 const HTML_FILE = path.join(__dirname, 'index.html');
 const CONFIG_FILE = path.join(__dirname, 'config.json');
+const SYNC_STATE_FILE = path.join(__dirname, 'sync-state.json');
 let dataVersion = Date.now();
+
+// 生成唯一ID
+function generateId() {
+  if (crypto.randomUUID) return crypto.randomUUID();
+  const bytes = crypto.randomBytes(16);
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = bytes.toString('hex');
+  return `${hex.slice(0,8)}-${hex.slice(8,12)}-${hex.slice(12,16)}-${hex.slice(16,20)}-${hex.slice(20)}`;
+}
+
+// 为所有记录 item 分配 _id 和 _updatedAt（数据迁移）
+function ensureItemIds() {
+  const data = _cachedData ? _cachedData : loadData();
+  let changed = false;
+  if (data.records) {
+    for (const dateStr of Object.keys(data.records)) {
+      const day = data.records[dateStr];
+      if (!day.items) continue;
+      for (const item of day.items) {
+        if (!item._id) {
+          item._id = generateId();
+          changed = true;
+        }
+        if (!item._updatedAt) {
+          item._updatedAt = Date.now();
+          changed = true;
+        }
+      }
+    }
+  }
+  if (changed) {
+    console.log('[迁移] 已为现有记录分配 _id 和 _updatedAt');
+    saveData(data);
+  }
+}
 
 // 加载打印机配置（凭据从 config.json 读取，不再硬编码在源代码中）
 function loadConfig() {
@@ -17,6 +55,7 @@ function loadConfig() {
   } catch (e) {
     // 首次运行：将默认配置写入 config.json，然后提示用户
     const defaultConfig = {
+      auth: { username: 'admin', password: 'changeme' },
       bambuPrinters: [
         { id: 1, name: '#1 Bambu-P1S', host: '192.168.3.110', serial: 'YOUR_SERIAL', accessCode: 'YOUR_ACCESS_CODE' },
         { id: 2, name: '#2 Bambu-P1S', host: '192.168.3.176', serial: 'YOUR_SERIAL', accessCode: 'YOUR_ACCESS_CODE' },
@@ -30,7 +69,13 @@ function loadConfig() {
         { id: 8, name: '#8 3D003', host: '192.168.3.117', serial: 'YOUR_SERIAL', checkCode: 'YOUR_CHECK_CODE' },
         { id: 9, name: '#9 3D004', host: '192.168.2.222', serial: 'YOUR_SERIAL', checkCode: 'YOUR_CHECK_CODE' },
         { id: 10, name: '#10 3D005', host: '192.168.3.84', serial: 'YOUR_SERIAL', checkCode: 'YOUR_CHECK_CODE' },
-      ]
+      ],
+      sync: {
+        enabled: false,
+        serverId: 'server-A',
+        peer: { host: '', port: 3000 },
+        intervalMs: 30000
+      }
     };
     try {
       fs.writeFileSync(CONFIG_FILE, JSON.stringify(defaultConfig, null, 2), 'utf8');
@@ -42,6 +87,29 @@ function loadConfig() {
   }
 }
 const _config = loadConfig();
+const _role = _config.role || 'master'; // 'master' 或 'slave'
+
+// Basic Auth 凭据（从 config.json 读取）
+const _authUser = (_config.auth && _config.auth.username) || 'admin';
+const _authPass = (_config.auth && _config.auth.password) || 'changeme';
+
+function requireAuth(req, res) {
+  const header = req.headers['authorization'] || '';
+  if (header.startsWith('Basic ')) {
+    const decoded = Buffer.from(header.slice(6), 'base64').toString('utf8');
+    const colonIdx = decoded.indexOf(':');
+    if (colonIdx < 0) return false;
+    const user = decoded.substring(0, colonIdx);
+    const pass = decoded.substring(colonIdx + 1);
+    if (user === _authUser && pass === _authPass) return true;
+  }
+  res.writeHead(401, {
+    'WWW-Authenticate': 'Basic realm="3D Print Manager"',
+    'Content-Type': 'text/plain; charset=utf-8'
+  });
+  res.end('Authentication required');
+  return false;
+}
 
 // 内存数据缓存，避免每次都同步读写磁盘
 let _cachedData = null;
@@ -139,12 +207,38 @@ function saveData(data) {
   _cachedData = JSON.parse(json);
   // 通过写队列串行化磁盘写操作
   _writeQueue = _writeQueue.then(() => new Promise((resolve) => {
-    const tmp = DATA_FILE + '.tmp';
-    fs.writeFile(tmp, json, 'utf8', (err) => {
-      if (err) { console.error('写入数据失败:', err); resolve(); return; }
-      fs.rename(tmp, DATA_FILE, (err2) => {
-        if (err2) console.error('重命名数据文件失败:', err2);
-        resolve();
+    // 自动备份：写入前先备份当前 data.json
+    const backupStep = new Promise((bkResolve) => {
+      fs.access(DATA_FILE, fs.constants.F_OK, (err) => {
+        if (err) { bkResolve(); return; } // 文件不存在，无需备份
+        const bakFile = DATA_FILE + '.bak.' + Date.now();
+        fs.copyFile(DATA_FILE, bakFile, (cpErr) => {
+          if (cpErr) console.error('备份失败:', cpErr);
+          // 清理旧备份，只保留最近 5 个
+          const dir = path.dirname(DATA_FILE);
+          const base = path.basename(DATA_FILE);
+          fs.readdir(dir, (rdErr, files) => {
+            if (rdErr) { bkResolve(); return; }
+            const baks = files.filter(f => f.startsWith(base + '.bak.')).sort();
+            if (baks.length > 5) {
+              const toDelete = baks.slice(0, baks.length - 5);
+              for (const f of toDelete) {
+                fs.unlink(path.join(dir, f), () => {});
+              }
+            }
+            bkResolve();
+          });
+        });
+      });
+    });
+    backupStep.then(() => {
+      const tmp = DATA_FILE + '.tmp';
+      fs.writeFile(tmp, json, 'utf8', (err) => {
+        if (err) { console.error('写入数据失败:', err); resolve(); return; }
+        fs.rename(tmp, DATA_FILE, (err2) => {
+          if (err2) console.error('重命名数据文件失败:', err2);
+          resolve();
+        });
       });
     });
   }));
@@ -164,7 +258,7 @@ const printerPrevState = {};
 // 打印机是否已完成首次状态初始化（防止服务器重启时产生重复记录）
 const printerInitialized = new Set();
 
-// FlashForge 手动触发重新扫描 IP 的函数注册表 { printerId: triggerFn }
+// 手动触发重新扫描 IP 的函数注册表 { printerId: triggerFn }（Bambu + FlashForge 共用）
 const scanTriggers = {};
 
 // 从 gcode 文件名匹配产品库
@@ -214,6 +308,7 @@ function checkPrinterTransitions() {
 
       if (curr.gcodeState !== 'RUNNING') {
         // 打印机已停止：结算最近3天内所有未完成的自动记录
+        let lastClosedGcode = null; // 记录最后一条被结算的 gcodeFile，用于判断是否有新任务
         for (let daysAgo = 0; daysAgo <= 3; daysAgo++) {
           const d = new Date(now); d.setDate(d.getDate() - daysAgo);
           const dateStr = d.getFullYear() + '-' + String(d.getMonth()+1).padStart(2,'0') + '-' + String(d.getDate()).padStart(2,'0');
@@ -221,21 +316,79 @@ function checkPrinterTransitions() {
           for (const it of data.records[dateStr].items) {
             if (it.machine == id && it.autoRecord && !it.printEndTime) {
               it.printEndTime = now.toISOString();
-              const elapsed = (Date.now() - new Date(it.printStartTime).getTime()) / 3600000;
-              it.time = Math.round(elapsed * 10) / 10;
               it.remark = (it.remark ? it.remark + ' ' : '') + '(服务器重启后自动结算)';
+              it._updatedAt = Date.now();
               changed = true;
-              console.log(`[初始化] #${id} 结算 ${dateStr} 未完成记录: ${it.productName}, 耗时 ${it.time}h`);
+              lastClosedGcode = it._gcodeFile || '';
+              console.log(`[初始化] #${id} 结算 ${dateStr} 未完成记录: ${it.productName}`);
             }
           }
         }
+
+        // 补录：如果当前 gcodeFile 与刚结算的记录不同，说明打印机在离线期间完成了新任务
+        if (curr.gcodeState === 'FINISH' && curr.gcodeFile) {
+          const currentFile = curr.gcodeFile;
+          // 检查最近3天是否已有同机台、同文件的记录（避免重复）
+          let alreadyRecorded = false;
+          for (let daysAgo = 0; daysAgo <= 3 && !alreadyRecorded; daysAgo++) {
+            const d = new Date(now); d.setDate(d.getDate() - daysAgo);
+            const dateStr = d.getFullYear() + '-' + String(d.getMonth()+1).padStart(2,'0') + '-' + String(d.getDate()).padStart(2,'0');
+            if (!data.records[dateStr]) continue;
+            for (const it of data.records[dateStr].items) {
+              if (it.machine == id && it._gcodeFile === currentFile && !it._deleted) {
+                alreadyRecorded = true;
+                break;
+              }
+            }
+          }
+          if (!alreadyRecorded) {
+            if (!data.records[todayStr]) data.records[todayStr] = { off: false, items: [] };
+            const matched = matchProductFromGcode(currentFile, data.products || []);
+            const cleanName = sanitizeString((currentFile || '').replace(/^.*[\/\\]/, '')
+              .replace(/\.gcode\.3mf$/i, '').replace(/\.(3mf|gcode)$/i, ''));
+            data.records[todayStr].items.push({
+              machine: parseInt(id),
+              status: 'done',
+              productName: matched ? matched.name : (cleanName || '未知产品'),
+              material: matched ? matched.material : (status.liveMaterial || ''),
+              weight: matched ? matched.weight : 0,
+              qty: matched ? (matched.qty || 1) : 1,
+              time: matched ? (matched.time || 0) : 0,
+              price: matched ? matched.price : 0,
+              remark: '(重连后自动补录)',
+              autoRecord: true,
+              printStartTime: null,
+              printEndTime: now.toISOString(),
+              _gcodeFile: currentFile,
+              _id: generateId(),
+              _updatedAt: Date.now()
+            });
+            changed = true;
+            const _wInit = matched ? matched.weight : 0, _qInit = matched ? (matched.qty || 1) : 1;
+            if (_wInit > 0) deductInventory(data, matched ? matched.material : (status.liveMaterial || ''), _wInit * _qInit);
+            console.log(`[初始化补录] #${id} 发现已完成的新任务: ${cleanName || currentFile}`);
+          }
+        }
       } else {
-        // 打印机正在运行：检查今天是否已有该机台的未完成记录，没有则补创建
-        if (!data.records[todayStr]) data.records[todayStr] = { off: false, items: [] };
-        const openRec = data.records[todayStr].items.find(it =>
-          it.machine == id && it.autoRecord && !it.printEndTime
-        );
-        if (!openRec) {
+        // 打印机正在运行：检查是否有未完成记录且 gcodeFile 已变（说明旧任务完成、新任务开始）
+        let openRec = null;
+        for (let daysAgo = 0; daysAgo <= 3 && !openRec; daysAgo++) {
+          const d = new Date(now); d.setDate(d.getDate() - daysAgo);
+          const dateStr = d.getFullYear() + '-' + String(d.getMonth()+1).padStart(2,'0') + '-' + String(d.getDate()).padStart(2,'0');
+          if (!data.records[dateStr]) continue;
+          openRec = data.records[dateStr].items.find(it =>
+            it.machine == id && it.autoRecord && !it.printEndTime
+          );
+        }
+        if (openRec && openRec._gcodeFile && openRec._gcodeFile !== curr.gcodeFile) {
+          // 旧任务已完成（文件名变了），结算旧记录
+          openRec.printEndTime = now.toISOString();
+          openRec.remark = (openRec.remark ? openRec.remark + ' ' : '') + '(重连后自动结算)';
+          openRec._updatedAt = Date.now();
+          changed = true;
+          console.log(`[初始化] #${id} 文件已变，结算旧记录: ${openRec.productName}`);
+          // 为当前正在运行的新任务创建记录
+          if (!data.records[todayStr]) data.records[todayStr] = { off: false, items: [] };
           const matched = matchProductFromGcode(curr.gcodeFile, data.products || []);
           const cleanName = sanitizeString((curr.gcodeFile || '').replace(/^.*[\/\\]/, '')
             .replace(/\.gcode\.3mf$/i, '').replace(/\.(3mf|gcode)$/i, ''));
@@ -248,16 +401,47 @@ function checkPrinterTransitions() {
             qty: matched ? (matched.qty || 1) : 1,
             time: matched ? (matched.time || 0) : 0,
             price: matched ? matched.price : 0,
-            remark: (!matched && !status.liveMaterial) ? '更换材料' : '',
+            remark: '',
             autoRecord: true,
             printStartTime: now.toISOString(),
             printEndTime: null,
-            _gcodeFile: curr.gcodeFile
+            _gcodeFile: curr.gcodeFile,
+            _id: generateId(),
+            _updatedAt: Date.now()
           });
           changed = true;
-          const _w1 = matched ? matched.weight : 0, _q1 = matched ? (matched.qty || 1) : 1;
-          if (_w1 > 0) deductInventory(data, matched ? matched.material : (status.liveMaterial || ''), _w1 * _q1);
-          console.log(`[初始化] #${id} 重启时正在打印，补创建记录: ${cleanName || curr.gcodeFile}`);
+          const _wRun = matched ? matched.weight : 0, _qRun = matched ? (matched.qty || 1) : 1;
+          if (_wRun > 0) deductInventory(data, matched ? matched.material : (status.liveMaterial || ''), _wRun * _qRun);
+          console.log(`[初始化补录] #${id} 为当前运行的新任务创建记录: ${cleanName || curr.gcodeFile}`);
+        } else if (!openRec) {
+          // 没有未完成记录但打印机正在运行：创建新记录
+          if (!data.records[todayStr]) data.records[todayStr] = { off: false, items: [] };
+          const matched = matchProductFromGcode(curr.gcodeFile, data.products || []);
+          const cleanName = sanitizeString((curr.gcodeFile || '').replace(/^.*[\/\\]/, '')
+            .replace(/\.gcode\.3mf$/i, '').replace(/\.(3mf|gcode)$/i, ''));
+          data.records[todayStr].items.push({
+            machine: parseInt(id),
+            status: 'running',
+            productName: matched ? matched.name : (cleanName || '未知产品'),
+            material: matched ? matched.material : (status.liveMaterial || ''),
+            weight: matched ? matched.weight : 0,
+            qty: matched ? (matched.qty || 1) : 1,
+            time: matched ? (matched.time || 0) : 0,
+            price: matched ? matched.price : 0,
+            remark: '',
+            autoRecord: true,
+            printStartTime: now.toISOString(),
+            printEndTime: null,
+            _gcodeFile: curr.gcodeFile,
+            _id: generateId(),
+            _updatedAt: Date.now()
+          });
+          changed = true;
+          const _wNew = matched ? matched.weight : 0, _qNew = matched ? (matched.qty || 1) : 1;
+          if (_wNew > 0) deductInventory(data, matched ? matched.material : (status.liveMaterial || ''), _wNew * _qNew);
+          console.log(`[初始化补录] #${id} 正在打印但无记录，创建: ${cleanName || curr.gcodeFile}`);
+        } else {
+          console.log(`[初始化] #${id} 正在打印中，已有匹配记录，等待状态转换`);
         }
       }
       continue;
@@ -292,7 +476,9 @@ function checkPrinterTransitions() {
           autoRecord: true,
           printStartTime: now.toISOString(),
           printEndTime: null,
-          _gcodeFile: curr.gcodeFile
+          _gcodeFile: curr.gcodeFile,
+          _id: generateId(),
+          _updatedAt: Date.now()
         });
         changed = true;
         const _w2 = matched ? matched.weight : 0, _q2 = matched ? (matched.qty || 1) : 1;
@@ -325,6 +511,7 @@ function checkPrinterTransitions() {
       if (rec) {
         rec.printEndTime = now.toISOString();
         if (curr.gcodeState === 'FAILED') rec.remark = '打印失败';
+        rec._updatedAt = Date.now();
         changed = true;
         console.log(`[自动记录] #${id} 完成打印`);
       }
@@ -337,38 +524,78 @@ function checkPrinterTransitions() {
       if (curr.gcodeState === 'RUNNING') {
         if (!data.records[todayStr]) data.records[todayStr] = { off: false, items: [] };
         const openRec = data.records[todayStr].items.find(it =>
-          it.machine == id && it.autoRecord && !it.printEndTime
+          it.machine == id && !it.printEndTime
         );
         // 已有记录但材料为空：尝试从设备实时数据回填
         if (openRec && !openRec.material && status.liveMaterial) {
           openRec.material = status.liveMaterial;
+          openRec._updatedAt = Date.now();
           changed = true;
           console.log(`[材料回填] #${id} 从设备获取材料: ${status.liveMaterial}`);
         }
-        if (!openRec) {
+        // 已有记录但产品名是"未知产品"：尝试从设备gcodeFile回填产品名
+        if (openRec && openRec.productName === '未知产品' && curr.gcodeFile) {
           const matched = matchProductFromGcode(curr.gcodeFile, data.products || []);
           const cleanName = sanitizeString((curr.gcodeFile || '').replace(/^.*[\/\\]/, '')
             .replace(/\.gcode\.3mf$/i, '').replace(/\.(3mf|gcode)$/i, ''));
-          const startTime = prev.startTime ? new Date(prev.startTime).toISOString() : now.toISOString();
-          data.records[todayStr].items.push({
-            machine: parseInt(id),
-            status: 'running',
-            productName: matched ? matched.name : (cleanName || '未知产品'),
-            material: matched ? matched.material : (status.liveMaterial || ''),
-            weight: matched ? matched.weight : 0,
-            qty: matched ? (matched.qty || 1) : 1,
-            time: matched ? (matched.time || 0) : 0,
-            price: matched ? matched.price : 0,
-            remark: (!matched && !status.liveMaterial) ? '更换材料' : '',
-            autoRecord: true,
-            printStartTime: startTime,
-            printEndTime: null,
-            _gcodeFile: curr.gcodeFile
-          });
-          changed = true;
-          const _w3 = matched ? matched.weight : 0, _q3 = matched ? (matched.qty || 1) : 1;
-          if (_w3 > 0) deductInventory(data, matched ? matched.material : (status.liveMaterial || ''), _w3 * _q3);
-          console.log(`[补录] #${id} 持续运行但无未完成记录，补创建: ${cleanName || curr.gcodeFile}`);
+          const newName = matched ? matched.name : (cleanName || '');
+          if (newName && newName !== '未知产品') {
+            openRec.productName = newName;
+            openRec._gcodeFile = curr.gcodeFile;
+            if (matched) {
+              if (!openRec.material && matched.material) openRec.material = matched.material;
+              if (!openRec.weight && matched.weight) openRec.weight = matched.weight;
+              if (!openRec.price && matched.price) openRec.price = matched.price;
+              if (matched.time) openRec.time = matched.time;
+              if (matched.qty) openRec.qty = matched.qty;
+            }
+            openRec._updatedAt = Date.now();
+            changed = true;
+            console.log(`[产品回填] #${id} 从设备获取产品名: ${newName}`);
+          }
+        }
+        if (!openRec) {
+          // 检查最近3天是否已有该机台的未完成自动记录（跨夜任务），有则不补录
+          let crossDayRec = false;
+          for (let daysAgo = 1; daysAgo <= 3; daysAgo++) {
+            const d2 = new Date(now); d2.setDate(d2.getDate() - daysAgo);
+            const dateStr2 = d2.getFullYear() + '-' + String(d2.getMonth()+1).padStart(2,'0') + '-' + String(d2.getDate()).padStart(2,'0');
+            if (data.records[dateStr2]) {
+              const oldRec = data.records[dateStr2].items.find(it =>
+                it.machine == id && it.autoRecord && !it.printEndTime
+              );
+              if (oldRec) { crossDayRec = true; break; }
+            }
+          }
+          if (!crossDayRec) {
+            const matched = matchProductFromGcode(curr.gcodeFile, data.products || []);
+            const cleanName = sanitizeString((curr.gcodeFile || '').replace(/^.*[\/\\]/, '')
+              .replace(/\.gcode\.3mf$/i, '').replace(/\.(3mf|gcode)$/i, ''));
+            const startTime = prev.startTime ? new Date(prev.startTime).toISOString() : now.toISOString();
+            data.records[todayStr].items.push({
+              machine: parseInt(id),
+              status: 'running',
+              productName: matched ? matched.name : (cleanName || '未知产品'),
+              material: matched ? matched.material : (status.liveMaterial || ''),
+              weight: matched ? matched.weight : 0,
+              qty: matched ? (matched.qty || 1) : 1,
+              time: matched ? (matched.time || 0) : 0,
+              price: matched ? matched.price : 0,
+              remark: (!matched && !status.liveMaterial) ? '更换材料' : '',
+              autoRecord: true,
+              printStartTime: startTime,
+              printEndTime: null,
+              _gcodeFile: curr.gcodeFile,
+              _id: generateId(),
+              _updatedAt: Date.now()
+            });
+            changed = true;
+            const _w3 = matched ? matched.weight : 0, _q3 = matched ? (matched.qty || 1) : 1;
+            if (_w3 > 0) deductInventory(data, matched ? matched.material : (status.liveMaterial || ''), _w3 * _q3);
+            console.log(`[补录] #${id} 持续运行但无未完成记录，补创建: ${cleanName || curr.gcodeFile}`);
+          } else {
+            console.log(`[跳过补录] #${id} 跨夜任务，记录保留在原始日期`);
+          }
         }
       }
     }
@@ -386,25 +613,16 @@ function checkPrinterTransitions() {
       // 运行中记录材料为空：从设备数据回填
       if (ps && ps.connected && ps.gcodeState === 'RUNNING' && !it.material && ps.liveMaterial) {
         it.material = ps.liveMaterial;
+        it._updatedAt = Date.now();
         changed = true;
         console.log(`[材料回填] #${it.machine} ${dateStr} 材料从设备获取: ${ps.liveMaterial}`);
       }
-      // 正在打印中：实时更新已用时长，使前端显示动态耗时
-      if (ps && ps.connected && ps.gcodeState === 'RUNNING' && it.printStartTime) {
-        const elapsed = (Date.now() - new Date(it.printStartTime).getTime()) / 3600000;
-        const newTime = Math.round(elapsed * 10) / 10;
-        if (newTime !== it.time) {
-          it.time = newTime;
-          changed = true;
-        }
-      }
       if (ps && ps.connected && finishedStates.has(ps.gcodeState)) {
         it.printEndTime = now.toISOString();
-        const elapsed = (Date.now() - new Date(it.printStartTime).getTime()) / 3600000;
-        it.time = Math.round(elapsed * 10) / 10;
         it.remark = (it.remark ? it.remark + ' ' : '') + '(兜底结算)';
+        it._updatedAt = Date.now();
         changed = true;
-        console.log(`[兜底] #${it.machine} ${dateStr} 记录未关闭，当前状态 ${ps.gcodeState}，自动结算耗时 ${it.time}h`);
+        console.log(`[兜底] #${it.machine} ${dateStr} 记录未关闭，当前状态 ${ps.gcodeState}，自动结算`);
       }
     }
   }
@@ -498,6 +716,123 @@ function sanitizeString(str) {
   return str.replace(/[\uFFFD\uD800-\uDFFF\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/g, '');
 }
 
+// Bambu IP 自动发现：扫描局域网 8883 端口，通过 MQTT 认证确认打印机身份
+function discoverBambuIP(printer, callback) {
+  const nets = os.networkInterfaces();
+  const subnets = new Set();
+  for (const name of Object.keys(nets)) {
+    for (const net of nets[name]) {
+      if (net.family === 'IPv4' && !net.internal) {
+        const parts = net.address.split('.');
+        subnets.add(parts[0] + '.' + parts[1] + '.' + parts[2]);
+      }
+    }
+  }
+  subnets.add('192.168.2');
+  subnets.add('192.168.3');
+  subnets.add('192.168.4');
+
+  let found = false;
+  let callbackCalled = false;
+
+  function done(result) {
+    if (callbackCalled) return;
+    callbackCalled = true;
+    callback(result);
+  }
+
+  // 构建待扫描 IP 列表（跳过当前已配置的 IP，因为已经知道不通）
+  const ips = [];
+  for (const subnet of subnets) {
+    for (let i = 1; i <= 254; i++) {
+      const ip = subnet + '.' + i;
+      if (ip !== printer.host) ips.push(ip);
+    }
+  }
+
+  const MAX_CONCURRENT = 20;  // TLS 比 HTTP 更重，并发略低
+  let active = 0;
+  let idx = 0;
+  const pendingSocks = [];
+
+  function tryIP(ip) {
+    const sock = tls.connect({
+      host: ip,
+      port: 8883,
+      rejectUnauthorized: false,
+      timeout: 3000
+    });
+    pendingSocks.push(sock);
+
+    sock.on('secureConnect', () => {
+      if (found) { sock.destroy(); return; }
+      // 发送 MQTT CONNECT，用 accessCode 认证
+      const clientId = 'scan_' + printer.id + '_' + Date.now();
+      sock.write(buildMqttConnect(clientId, 'bblp', printer.accessCode));
+    });
+
+    sock.on('data', (data) => {
+      if (found) { sock.destroy(); return; }
+      const packets = parseMqttPackets(data);
+      for (const pkt of packets) {
+        if (pkt.type === 0x20) { // CONNACK
+          const rc = pkt.data[1];
+          if (rc === 0) {
+            // 认证成功 — 找到目标打印机
+            found = true;
+            console.log(`[${printer.name}] 发现新IP: ${ip} (原: ${printer.host})`);
+            printer.host = ip;
+            sock.destroy();
+            // 中止所有剩余连接
+            for (const s of pendingSocks) { try { s.destroy(); } catch(e) {} }
+            done(true);
+          } else {
+            // 认证失败 — 这台打印机不是目标（accessCode 不匹配）
+            sock.destroy();
+          }
+        }
+      }
+    });
+
+    sock.on('error', () => {
+      active--;
+      if (!found) scanNext();
+    });
+    sock.on('close', () => {
+      active--;
+      if (!found) {
+        if (active === 0 && idx >= ips.length) done(false);
+        else scanNext();
+      }
+    });
+    sock.on('timeout', () => { sock.destroy(); });
+  }
+
+  function scanNext() {
+    while (active < MAX_CONCURRENT && idx < ips.length && !found) {
+      active++;
+      tryIP(ips[idx++]);
+    }
+  }
+
+  // 设置整体超时（2分钟），防止扫描永不结束
+  const overallTimeout = setTimeout(() => {
+    if (!found) {
+      for (const s of pendingSocks) { try { s.destroy(); } catch(e) {} }
+      done(false);
+    }
+  }, 120000);
+
+  // done 后清除整体超时
+  const origDone = done;
+  done = (result) => {
+    clearTimeout(overallTimeout);
+    origDone(result);
+  };
+
+  scanNext();
+}
+
 function connectBambuPrinter(printer) {
   const status = {
     id: printer.id,
@@ -528,6 +863,38 @@ function connectBambuPrinter(printer) {
   let reconnectTimer = null;
   let pingTimer = null;
   let connected = false;
+  let failCount = 0;
+  let discovering = false;
+
+  function triggerScan() {
+    if (discovering) return;
+    discovering = true;
+    status.error = '正在搜索新IP...';
+    console.log(`[${printer.name}] 开始扫描新IP...`);
+    discoverBambuIP(printer, (found) => {
+      discovering = false;
+      if (found) {
+        failCount = 0;
+        console.log(`[${printer.name}] IP已更新为 ${printer.host}，正在重新连接...`);
+        connect();
+      } else {
+        status.error = '打印机离线，等待重试';
+        console.log(`[${printer.name}] 未找到，将继续重试`);
+        // 扫描失败后等 30s 再重连
+        clearTimeout(reconnectTimer);
+        reconnectTimer = setTimeout(() => {
+          console.log(`[${printer.name}] 重新连接...`);
+          connect();
+        }, 30000);
+      }
+    });
+  }
+
+  // 注册手动扫描入口（与 FlashForge 共用 scanTriggers）
+  scanTriggers[printer.id] = () => {
+    failCount = 0;
+    triggerScan();
+  };
 
   function connect() {
     // 清除旧的重连定时器，防止 sock.destroy() 触发 close 事件后再次调度 connect()
@@ -569,6 +936,7 @@ function connectBambuPrinter(printer) {
             connected = true;
             status.connected = true;
             status.error = '';
+            failCount = 0;  // 连接成功，重置失败计数
             console.log(`[${printer.name}] MQTT 已连接`);
 
             // Subscribe to report topic
@@ -687,12 +1055,19 @@ function connectBambuPrinter(printer) {
       status.connected = false;
       connected = false;
       clearInterval(pingTimer);
-      // Reconnect after 10s
-      clearTimeout(reconnectTimer);
-      reconnectTimer = setTimeout(() => {
-        console.log(`[${printer.name}] 重新连接...`);
-        connect();
-      }, 10000);
+      failCount++;
+      // 连续失败3次触发 IP 扫描，之后每10次重试扫描一次
+      const shouldScan = (failCount === 3) || (failCount > 3 && failCount % 10 === 0);
+      if (shouldScan && !discovering) {
+        triggerScan();
+      } else if (!discovering) {
+        // 普通重连
+        clearTimeout(reconnectTimer);
+        reconnectTimer = setTimeout(() => {
+          console.log(`[${printer.name}] 重新连接...`);
+          connect();
+        }, 10000);
+      }
     });
 
     sock.on('timeout', () => {
@@ -732,6 +1107,7 @@ function discoverFlashForgeIP(printer, callback) {
   // 额外添加已知打印机子网（路由可达但本机无网卡的子网）
   subnets.add('192.168.2');
   subnets.add('192.168.3');
+  subnets.add('192.168.4');
 
   const body = JSON.stringify({ serialNumber: printer.serial, checkCode: printer.checkCode });
   let found = false;
@@ -801,6 +1177,29 @@ function discoverFlashForgeIP(printer, callback) {
   scanNext();
 }
 
+// FlashForge 发送暂停指令
+function pauseFlashForgePrinter(printer, reason) {
+  const body = JSON.stringify({ serialNumber: printer.serial, checkCode: printer.checkCode, action: 'pause' });
+  const req = http.request({
+    hostname: printer.host,
+    port: 8898,
+    path: '/control',
+    method: 'POST',
+    timeout: 10000,
+    headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) }
+  }, res => {
+    let data = '';
+    res.on('data', c => data += c);
+    res.on('end', () => {
+      console.log(`[${printer.name}] 暂停指令已发送 (${reason})，响应: ${data}`);
+    });
+  });
+  req.on('error', e => console.log(`[${printer.name}] 暂停指令失败: ${e.message}`));
+  req.on('timeout', () => { req.destroy(); console.log(`[${printer.name}] 暂停指令超时`); });
+  req.write(body);
+  req.end();
+}
+
 function pollFlashForgePrinter(printer) {
   const status = {
     id: printer.id,
@@ -819,13 +1218,16 @@ function pollFlashForgePrinter(printer) {
     totalLayers: 0,
     lastUpdate: 0,
     error: '',
-    liveMaterial: ''
+    liveMaterial: '',
+    filamentOut: false
   };
   printerStatus[printer.id] = status;
 
   let failCount = 0;
   let discovering = false;
   let pollTimer = null;
+  let firstPoll = true;       // 首次成功轮询时记录完整响应
+  let autoPauseSent = false;   // 防止重复发送暂停指令
 
   function poll() {
     const body = JSON.stringify({ serialNumber: printer.serial, checkCode: printer.checkCode });
@@ -844,6 +1246,11 @@ function pollFlashForgePrinter(printer) {
           const j = JSON.parse(data);
           if (j.code === 0 && j.detail) {
             const d = j.detail;
+            // 首次成功轮询时输出完整响应，便于诊断可用字段
+            if (firstPoll) {
+              firstPoll = false;
+              console.log(`[${printer.name}] 首次API响应字段: ${JSON.stringify(d, null, 2)}`);
+            }
             failCount = 0;
             status.connected = true;
             status.error = '';
@@ -862,6 +1269,30 @@ function pollFlashForgePrinter(printer) {
             // 尝试从API获取耗材类型
             const rawMat = d.material || d.filamentType || d.rightFilamentType || d.extruderMaterial || '';
             if (rawMat) status.liveMaterial = sanitizeString(String(rawMat));
+
+            // ── FlashForge 断料检测 ──────────────────────────
+            // 检测 API 返回的断料相关字段（不同固件版本字段名可能不同）
+            const filamentDetected =
+              d.outOfFilament === true || d.outOfFilament === 1 ||
+              d.filamentDetect === 0 || d.rightFilamentDetect === 0 ||
+              d.filamentState === 'empty' || d.filamentState === 'out' ||
+              d.filamentStatus === 'empty' || d.filamentStatus === 'out' ||
+              d.noFilament === true || d.noFilament === 1;
+
+            if (filamentDetected && status.gcodeState === 'RUNNING') {
+              status.filamentOut = true;
+              status.error = '耗材用完，已自动暂停';
+              console.log(`[${printer.name}] ⚠ 检测到断料！正在发送暂停指令...`);
+              if (!autoPauseSent) {
+                autoPauseSent = true;
+                pauseFlashForgePrinter(printer, '断料自动暂停');
+              }
+            } else if (!filamentDetected) {
+              status.filamentOut = false;
+              // 恢复后允许下次自动暂停
+              if (status.gcodeState !== 'RUNNING') autoPauseSent = false;
+            }
+
             status.lastUpdate = Date.now();
           } else {
             onFail(j.message || '未知错误');
@@ -924,18 +1355,294 @@ function startFlashForgeConnections() {
 
 // 启动所有打印机连接
 function startPrinterConnections() {
+  if (_role === 'slave') {
+    console.log('[角色] 从机模式，跳过打印机轮询，等待主机同步状态');
+    return;
+  }
   startBambuConnections();
   startFlashForgeConnections();
+}
+
+// ═══════════════════════════════════════════════════════
+// 服务器间双向同步
+// ═══════════════════════════════════════════════════════
+const _syncConfig = _config.sync || {};
+const _syncEnabled = _syncConfig.enabled === true;
+const _syncServerId = _syncConfig.serverId || 'server-' + crypto.randomBytes(4).toString('hex');
+const _syncPeer = _syncConfig.peer || {};
+const _syncIntervalMs = _syncConfig.intervalMs || 30000;
+let _syncLastTime = 0;
+let _syncConsecutiveFailures = 0;
+let _syncCurrentInterval = _syncIntervalMs;
+let _syncTimer = null;
+
+// 加载同步状态
+function loadSyncState() {
+  try {
+    const state = JSON.parse(fs.readFileSync(SYNC_STATE_FILE, 'utf8'));
+    _syncLastTime = state.lastSyncTime || 0;
+  } catch(e) { /* 首次运行 */ }
+}
+
+// 保存同步状态
+function saveSyncState() {
+  try {
+    fs.writeFileSync(SYNC_STATE_FILE, JSON.stringify({ lastSyncTime: _syncLastTime, serverId: _syncServerId }, null, 2), 'utf8');
+  } catch(e) { console.error('[同步] 保存状态失败:', e.message); }
+}
+
+// 获取自 since 以来变更的记录
+function getChangesSince(since) {
+  const data = _cachedData ? _cachedData : loadData();
+  const changes = {};
+  let count = 0;
+  if (data.records) {
+    for (const dateStr of Object.keys(data.records)) {
+      const day = data.records[dateStr];
+      if (!day || !day.items) continue;
+      const changedItems = day.items.filter(it => it._updatedAt && it._updatedAt > since);
+      if (changedItems.length > 0) {
+        changes[dateStr] = { off: day.off, items: changedItems };
+        count += changedItems.length;
+      }
+    }
+  }
+  return { serverId: _syncServerId, timestamp: Date.now(), changes, count };
+}
+
+// 合并远程变更到本地
+function mergeRemoteChanges(remoteChanges, remoteServerId) {
+  const data = _cachedData ? _cachedData : loadData();
+  let merged = 0, skipped = 0;
+
+  for (const dateStr of Object.keys(remoteChanges)) {
+    const remoteDayData = remoteChanges[dateStr];
+    if (!remoteDayData || !remoteDayData.items) continue;
+
+    if (!data.records[dateStr]) {
+      data.records[dateStr] = { off: remoteDayData.off || false, items: [] };
+    }
+    const localDay = data.records[dateStr];
+    if (!localDay.items) localDay.items = [];
+    // 合并 off 字段（如有变化取远程值）
+    if (remoteDayData.off !== undefined && remoteDayData.off !== localDay.off) {
+      localDay.off = remoteDayData.off;
+    }
+
+    // 构建本地 _id 索引
+    const localById = {};
+    for (let i = 0; i < localDay.items.length; i++) {
+      if (localDay.items[i]._id) localById[localDay.items[i]._id] = i;
+    }
+
+    for (const remoteItem of remoteDayData.items) {
+      if (!remoteItem._id) continue;
+
+      const localIdx = localById[remoteItem._id];
+
+      if (localIdx === undefined) {
+        // 本地不存在：去重检查（同一 machine + 相似任务，包括已删除的记录）
+        const dup = localDay.items.find(li => {
+          if (li.machine != remoteItem.machine) return false;
+          // 用 _gcodeFile 匹配（同一天同一机器同一文件必为同一任务）
+          if (li._gcodeFile && remoteItem._gcodeFile && li._gcodeFile === remoteItem._gcodeFile) return true;
+          // printStartTime 精确匹配
+          if (li.printStartTime && remoteItem.printStartTime && li.printStartTime === remoteItem.printStartTime) return true;
+          // printStartTime 在 15 分钟内且产品名相同
+          if (li.printStartTime && remoteItem.printStartTime) {
+            const localStart = new Date(li.printStartTime).getTime();
+            const remoteStart = new Date(remoteItem.printStartTime).getTime();
+            const diff = Math.abs(remoteStart - localStart);
+            if (diff < 15 * 60 * 1000 && li.productName && remoteItem.productName &&
+                li.productName.replace(/\.$/, '') === remoteItem.productName.replace(/\.$/, '')) return true;
+          }
+          // 产品名完全一致且都没有 printStartTime（补录记录）
+          if (!li.printStartTime && !remoteItem.printStartTime &&
+              li.productName && remoteItem.productName &&
+              li.productName === remoteItem.productName) return true;
+          return false;
+        });
+        if (dup) {
+          // 本地已删除：远程同一任务不再恢复，跳过
+          if (dup._deleted) {
+            skipped++;
+            continue;
+          }
+          // 有重复：保留更新时间更晚的
+          if (remoteItem._updatedAt > (dup._updatedAt || 0)) {
+            // 远程更新但如果远程也被删了就标记删除
+            const oldId = dup._id;
+            Object.assign(dup, remoteItem);
+            // 保留本地 _id（避免下次同步又识别不到）
+            dup._id = oldId;
+            merged++;
+          } else {
+            skipped++;
+          }
+          continue;
+        }
+        // 检查是否匹配本地已删除的记录（防止删了又被推回来）
+        const deletedMatch = localDay.items.find(li => {
+          if (!li._deleted || li.machine != remoteItem.machine) return false;
+          if (li._gcodeFile && remoteItem._gcodeFile && li._gcodeFile === remoteItem._gcodeFile) return true;
+          if (li.productName && remoteItem.productName && li.productName === remoteItem.productName) return true;
+          return false;
+        });
+        if (deletedMatch) {
+          skipped++;
+          continue;
+        }
+        // 新记录，插入
+        localDay.items.push(remoteItem);
+        merged++;
+      } else {
+        // 本地已有：比较 _updatedAt，取更新的
+        const localItem = localDay.items[localIdx];
+        if (remoteItem._updatedAt > (localItem._updatedAt || 0)) {
+          localDay.items[localIdx] = remoteItem;
+          merged++;
+        } else {
+          skipped++;
+        }
+      }
+    }
+  }
+
+  if (merged > 0) {
+    saveData(data);
+  }
+  return { merged, skipped };
+}
+
+// HTTP 请求工具（原生 http，零依赖）
+function httpRequest(options, postData) {
+  return new Promise((resolve, reject) => {
+    const req = http.request(options, (res) => {
+      const chunks = [];
+      res.on('data', chunk => chunks.push(chunk));
+      res.on('end', () => {
+        try {
+          const body = Buffer.concat(chunks).toString('utf8');
+          resolve({ statusCode: res.statusCode, body: JSON.parse(body) });
+        } catch(e) {
+          reject(new Error('响应解析失败: ' + e.message));
+        }
+      });
+    });
+    req.on('error', reject);
+    req.setTimeout(10000, () => { req.destroy(new Error('请求超时')); });
+    if (postData) req.write(postData);
+    req.end();
+  });
+}
+
+// 同步循环
+async function doSync() {
+  if (!_syncEnabled || !_syncPeer.host) return;
+
+  const authStr = Buffer.from((_syncPeer.username || _authUser) + ':' + (_syncPeer.password || _authPass)).toString('base64');
+  const baseHeaders = {
+    'Authorization': 'Basic ' + authStr,
+    'Content-Type': 'application/json'
+  };
+
+  try {
+    // 记录本轮同步开始的本机时间（用于游标，避免跨服务器时钟差异）
+    const syncStartTime = Date.now();
+
+    // 1. PULL：从对方拉取变更
+    const pullRes = await httpRequest({
+      hostname: _syncPeer.host,
+      port: _syncPeer.port || 3000,
+      path: '/api/sync/changes?since=' + _syncLastTime,
+      method: 'GET',
+      headers: baseHeaders
+    });
+
+    if (pullRes.statusCode !== 200) {
+      throw new Error('拉取失败: HTTP ' + pullRes.statusCode);
+    }
+
+    const remoteData = pullRes.body;
+    let pullMerged = 0;
+    if (remoteData.changes && Object.keys(remoteData.changes).length > 0) {
+      const result = mergeRemoteChanges(remoteData.changes, remoteData.serverId);
+      pullMerged = result.merged;
+      if (pullMerged > 0) {
+        console.log(`[同步] 拉取并合并 ${pullMerged} 条变更`);
+      }
+    }
+
+    // 2. PUSH：推送本地变更到对方
+    const localChanges = getChangesSince(_syncLastTime);
+    if (localChanges.count > 0) {
+      const pushData = JSON.stringify(localChanges);
+      const pushRes = await httpRequest({
+        hostname: _syncPeer.host,
+        port: _syncPeer.port || 3000,
+        path: '/api/sync/merge',
+        method: 'POST',
+        headers: { ...baseHeaders, 'Content-Length': Buffer.byteLength(pushData) }
+      }, pushData);
+
+      if (pushRes.statusCode === 200) {
+        console.log(`[同步] 推送 ${localChanges.count} 条变更，合并 ${pushRes.body.merged || 0} 条`);
+      } else {
+        console.warn(`[同步] 推送响应: HTTP ${pushRes.statusCode}`);
+      }
+    }
+
+    // 3. 更新同步游标（使用本机时间，而非对方服务器时间）
+    _syncLastTime = syncStartTime;
+    saveSyncState();
+
+    // 重置失败计数和间隔
+    if (_syncConsecutiveFailures > 0) {
+      console.log('[同步] 连接恢复');
+    }
+    _syncConsecutiveFailures = 0;
+    _syncCurrentInterval = _syncIntervalMs;
+
+  } catch(e) {
+    _syncConsecutiveFailures++;
+    // 指数退避：30s → 60s → 120s → 最大 300s
+    _syncCurrentInterval = Math.min(_syncIntervalMs * Math.pow(2, _syncConsecutiveFailures - 1), 300000);
+    if (_syncConsecutiveFailures <= 3 || _syncConsecutiveFailures % 10 === 0) {
+      console.error(`[同步] 失败(${_syncConsecutiveFailures}次): ${e.message}，下次重试 ${Math.round(_syncCurrentInterval/1000)}s 后`);
+    }
+  }
+
+  // 调度下一次同步
+  _syncTimer = setTimeout(doSync, _syncCurrentInterval);
+}
+
+// 启动同步
+function startSyncLoop() {
+  if (!_syncEnabled) {
+    console.log('[同步] 未启用（在 config.json 中配置 sync.enabled: true 开启）');
+    return;
+  }
+  if (!_syncPeer.host) {
+    console.log('[同步] 未配置对方服务器地址（sync.peer.host）');
+    return;
+  }
+  loadSyncState();
+  console.log(`[同步] 已启用，对方服务器: ${_syncPeer.host}:${_syncPeer.port || 3000}，间隔: ${_syncIntervalMs/1000}s`);
+  console.log(`[同步] 本机ID: ${_syncServerId}，上次同步: ${_syncLastTime ? new Date(_syncLastTime).toLocaleString() : '从未'}`);
+  // 首次同步延迟5秒，等待打印机连接建立
+  _syncTimer = setTimeout(doSync, 5000);
 }
 
 // ═══════════════════════════════════════════════════════
 // HTTP 服务器
 // ═══════════════════════════════════════════════════════
 const server = http.createServer((req, res) => {
-  res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
   if (req.method === 'OPTIONS') { res.writeHead(204); res.end(); return; }
+
+  // 所有请求需要 Basic Auth
+  if (!requireAuth(req, res)) return;
 
   if (req.url === '/api/data' && req.method === 'GET') {
     const data = loadData();
@@ -969,6 +1676,14 @@ const server = http.createServer((req, res) => {
         if (typeof data !== 'object' || data === null || Array.isArray(data)) {
           res.writeHead(400);
           res.end(JSON.stringify({error: '数据格式错误，需要JSON对象'}));
+          return;
+        }
+        // 乐观锁：检查客户端提交的 _version 是否匹配当前服务器版本
+        if (data._version !== undefined && data._version !== dataVersion) {
+          const latest = loadData();
+          latest._version = dataVersion;
+          res.writeHead(409, {'Content-Type': 'application/json; charset=utf-8'});
+          res.end(JSON.stringify({error: '数据冲突，其他用户已更新数据', latestData: latest}));
           return;
         }
         // 结构校验
@@ -1013,6 +1728,69 @@ const server = http.createServer((req, res) => {
           return;
         }
         delete data._version;
+        // 处理记录的 _id、_updatedAt 和软删除
+        if (data.records && _cachedData && _cachedData.records) {
+          const oldRecords = _cachedData.records;
+          for (const dateStr of Object.keys(data.records)) {
+            const day = data.records[dateStr];
+            if (!day || !day.items) continue;
+            const oldDay = oldRecords[dateStr];
+            const oldItems = (oldDay && oldDay.items) || [];
+            // 构建旧记录的 _id 索引
+            const oldById = {};
+            for (const oi of oldItems) {
+              if (oi._id) oldById[oi._id] = oi;
+            }
+            // 为新 item 分配 _id，检测变更并更新 _updatedAt
+            for (const item of day.items) {
+              if (!item._id) {
+                item._id = generateId();
+                item._updatedAt = Date.now();
+              } else {
+                const oldItem = oldById[item._id];
+                if (oldItem) {
+                  // 先保留旧的 _updatedAt（前端可能未传回此字段）
+                  if (!item._updatedAt && oldItem._updatedAt) {
+                    item._updatedAt = oldItem._updatedAt;
+                  }
+                  // 检查内容是否变化（忽略内部字段）
+                  const changed = ['productName','material','weight','qty','time','price','remark','status','machine'].some(
+                    k => JSON.stringify(item[k]) !== JSON.stringify(oldItem[k])
+                  );
+                  if (changed) item._updatedAt = Date.now();
+                } else {
+                  // item 有 _id 但不在旧数据中（可能从其他地方来）
+                  if (!item._updatedAt) item._updatedAt = Date.now();
+                }
+              }
+            }
+            // 软删除：旧记录中有但新数据中没有的 item
+            // 用 _version（时间戳）区分：前端加载之后新增的记录（来自同步/自动记录）应保留
+            const newIds = new Set(day.items.map(it => it._id));
+            const frontendLoadTime = data._version || 0;
+            for (const oi of oldItems) {
+              if (oi._id && !newIds.has(oi._id) && !oi._deleted) {
+                if (oi._updatedAt && oi._updatedAt > frontendLoadTime) {
+                  // 前端加载后由同步/自动记录新增的，保留
+                  day.items.push(oi);
+                } else {
+                  // 前端加载时已存在但用户删除了，标记软删除
+                  oi._deleted = true;
+                  oi._updatedAt = Date.now();
+                  day.items.push(oi);
+                }
+              }
+            }
+          }
+        }
+        // 保留前端未提交但缓存中存在的日期（由同步添加的）
+        if (_cachedData && _cachedData.records) {
+          for (const dateStr of Object.keys(_cachedData.records)) {
+            if (!data.records[dateStr]) {
+              data.records[dateStr] = _cachedData.records[dateStr];
+            }
+          }
+        }
         saveData(data);
         res.writeHead(200, {'Content-Type': 'application/json'});
         res.end(JSON.stringify({ok: true, version: dataVersion}));
@@ -1059,6 +1837,55 @@ const server = http.createServer((req, res) => {
     res.writeHead(200, {'Content-Type': 'application/json'});
     res.end(JSON.stringify(jobs));
   }
+  // 同步 API
+  else if (req.url.startsWith('/api/sync/changes') && req.method === 'GET') {
+    const url = new URL(req.url, 'http://localhost');
+    const since = parseInt(url.searchParams.get('since') || '0') || 0;
+    const result = getChangesSince(since);
+    res.writeHead(200, {'Content-Type': 'application/json; charset=utf-8'});
+    res.end(JSON.stringify(result));
+  }
+  else if (req.url === '/api/sync/merge' && req.method === 'POST') {
+    const chunks = [];
+    let bodySize = 0;
+    let aborted = false;
+    req.on('data', chunk => {
+      bodySize += chunk.length;
+      if (bodySize > 20 * 1024 * 1024) {
+        if (!aborted) { aborted = true; res.writeHead(413); res.end(JSON.stringify({error: '数据过大'})); req.destroy(); }
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      if (aborted) return;
+      try {
+        const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        if (!body.changes) {
+          res.writeHead(400);
+          res.end(JSON.stringify({error: '缺少 changes 字段'}));
+          return;
+        }
+        const result = mergeRemoteChanges(body.changes, body.serverId);
+        res.writeHead(200, {'Content-Type': 'application/json; charset=utf-8'});
+        res.end(JSON.stringify({ ok: true, merged: result.merged, skipped: result.skipped }));
+      } catch(e) {
+        res.writeHead(400);
+        res.end(JSON.stringify({error: e.message}));
+      }
+    });
+  }
+  else if (req.url === '/api/sync/status' && req.method === 'GET') {
+    res.writeHead(200, {'Content-Type': 'application/json; charset=utf-8'});
+    res.end(JSON.stringify({
+      enabled: _syncEnabled,
+      serverId: _syncServerId,
+      peer: _syncPeer.host ? (_syncPeer.host + ':' + (_syncPeer.port || 3000)) : null,
+      lastSyncTime: _syncLastTime,
+      consecutiveFailures: _syncConsecutiveFailures,
+      currentInterval: _syncCurrentInterval
+    }));
+  }
   else {
     fs.readFile(HTML_FILE, (err, data) => {
       if (err) { res.writeHead(500); res.end('File not found'); return; }
@@ -1102,9 +1929,15 @@ server.listen(PORT, '0.0.0.0', () => {
   // 启动时修复已有乱码数据
   repairCorruptedData(loadData());
 
+  // 为已有记录分配唯一ID（数据迁移）
+  ensureItemIds();
+
   // 服务器启动后连接打印机
   startPrinterConnections();
 
   // 每10秒检查打印机状态转换，自动录入记录
   setInterval(checkPrinterTransitions, 10000);
+
+  // 启动服务器间同步
+  startSyncLoop();
 });
