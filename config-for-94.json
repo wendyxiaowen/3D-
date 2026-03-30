@@ -1,0 +1,30 @@
+{
+  "auth": {
+    "username": "admin",
+    "password": "3dprint2026"
+  },
+  "bambuPrinters": [
+    { "id": 1, "name": "#1 Bambu-P1S", "host": "192.168.2.162", "serial": "01P00C582902324", "accessCode": "318a8869" },
+    { "id": 2, "name": "#2 Bambu-P1S", "host": "192.168.2.164", "serial": "01P00C592700512", "accessCode": "f3ed058f" },
+    { "id": 3, "name": "#3 Bambu-P1S", "host": "192.168.2.159", "serial": "01P00C591702482", "accessCode": "7708b0f9" },
+    { "id": 4, "name": "#4 Bambu-P1S", "host": "192.168.2.161", "serial": "01P00C5A2100903", "accessCode": "c951375a" },
+    { "id": 5, "name": "#5 Bambu-P1S", "host": "192.168.2.156", "serial": "01P00C5A2100741", "accessCode": "8bd8add7" }
+  ],
+  "flashForgePrinters": [
+    { "id": 6,  "name": "#6 3D001", "host": "192.168.3.181", "serial": "SNMQLE9304144", "checkCode": "9813175a" },
+    { "id": 7,  "name": "#7 3D002", "host": "192.168.2.204", "serial": "SNMQLE9303444", "checkCode": "1e33b1cf" },
+    { "id": 8,  "name": "#8 3D003", "host": "192.168.4.9", "serial": "SNMQLE9303778", "checkCode": "bdf9dcc1" },
+    { "id": 9,  "name": "#9 3D004", "host": "192.168.2.68", "serial": "SNMQLE9502392", "checkCode": "d7e6f9e7" },
+    { "id": 10, "name": "#10 3D005", "host": "192.168.3.84",  "serial": "SNMQLE9500845", "checkCode": "38fb5b2d" }
+  ],
+  "sync": {
+    "enabled": true,
+    "serverId": "server-A",
+    "peer": {
+      "host": "192.168.3.20",
+      "port": 3000
+    },
+    "intervalMs": 30000
+  },
+  "role": "slave"
+}
