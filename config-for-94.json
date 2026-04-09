@@ -11,7 +11,7 @@
     { "id": 5, "name": "#5 Bambu-P1S", "host": "192.168.2.156", "serial": "01P00C5A2100741", "accessCode": "8bd8add7" }
   ],
   "flashForgePrinters": [
-    { "id": 6,  "name": "#6 3D001", "host": "192.168.3.181", "serial": "SNMQLE9304144", "checkCode": "9813175a" },
+    { "id": 6,  "name": "#6 3D001", "host": "192.168.2.82", "serial": "SNMQLE9304144", "checkCode": "9813175a" },
     { "id": 7,  "name": "#7 3D002", "host": "192.168.2.204", "serial": "SNMQLE9303444", "checkCode": "1e33b1cf" },
     { "id": 8,  "name": "#8 3D003", "host": "192.168.4.9", "serial": "SNMQLE9303778", "checkCode": "bdf9dcc1" },
     { "id": 9,  "name": "#9 3D004", "host": "192.168.2.68", "serial": "SNMQLE9502392", "checkCode": "d7e6f9e7" },

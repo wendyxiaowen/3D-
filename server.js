@@ -89,6 +89,25 @@ function loadConfig() {
 const _config = loadConfig();
 const _role = _config.role || 'master'; // 'master' 或 'slave'
 
+// 将当前内存中的打印机 IP 持久化到 config.json（IP 变更后调用）
+function saveDiscoveredIPs() {
+  try {
+    const cfg = JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8'));
+    (cfg.bambuPrinters || []).forEach(p => {
+      const live = (BAMBU_PRINTERS || []).find(x => x.id === p.id);
+      if (live && live.host !== p.host) p.host = live.host;
+    });
+    (cfg.flashForgePrinters || []).forEach(p => {
+      const live = (FLASHFORGE_PRINTERS || []).find(x => x.id === p.id);
+      if (live && live.host !== p.host) p.host = live.host;
+    });
+    fs.writeFileSync(CONFIG_FILE, JSON.stringify(cfg, null, 2), 'utf8');
+    console.log('[配置] 已将新发现的打印机IP保存到 config.json');
+  } catch (e) {
+    console.error('[配置] 保存IP失败:', e.message);
+  }
+}
+
 // Basic Auth 凭据（从 config.json 读取）
 const _authUser = (_config.auth && _config.auth.username) || 'admin';
 const _authPass = (_config.auth && _config.auth.password) || 'changeme';
@@ -365,7 +384,8 @@ function checkPrinterTransitions() {
               printEndTime: now.toISOString(),
               _gcodeFile: currentFile,
               _id: generateId(),
-              _updatedAt: Date.now()
+              _updatedAt: Date.now(),
+              createdAt: now.toISOString()
             });
             changed = true;
             const _wInit = matched ? matched.weight : 0, _qInit = matched ? (matched.qty || 1) : 1;
@@ -411,7 +431,8 @@ function checkPrinterTransitions() {
             printEndTime: null,
             _gcodeFile: curr.gcodeFile,
             _id: generateId(),
-            _updatedAt: Date.now()
+            _updatedAt: Date.now(),
+            createdAt: now.toISOString()
           });
           changed = true;
           const _wRun = matched ? matched.weight : 0, _qRun = matched ? (matched.qty || 1) : 1;
@@ -438,7 +459,8 @@ function checkPrinterTransitions() {
             printEndTime: null,
             _gcodeFile: curr.gcodeFile,
             _id: generateId(),
-            _updatedAt: Date.now()
+            _updatedAt: Date.now(),
+            createdAt: now.toISOString()
           });
           changed = true;
           const _wNew = matched ? matched.weight : 0, _qNew = matched ? (matched.qty || 1) : 1;
@@ -482,7 +504,8 @@ function checkPrinterTransitions() {
           printEndTime: null,
           _gcodeFile: curr.gcodeFile,
           _id: generateId(),
-          _updatedAt: Date.now()
+          _updatedAt: Date.now(),
+          createdAt: now.toISOString()
         });
         changed = true;
         const _w2 = matched ? matched.weight : 0, _q2 = matched ? (matched.qty || 1) : 1;
@@ -591,7 +614,8 @@ function checkPrinterTransitions() {
               printEndTime: null,
               _gcodeFile: curr.gcodeFile,
               _id: generateId(),
-              _updatedAt: Date.now()
+              _updatedAt: Date.now(),
+              createdAt: now.toISOString()
             });
             changed = true;
             const _w3 = matched ? matched.weight : 0, _q3 = matched ? (matched.qty || 1) : 1;
@@ -735,6 +759,7 @@ function discoverBambuIP(printer, callback) {
   subnets.add('192.168.2');
   subnets.add('192.168.3');
   subnets.add('192.168.4');
+  subnets.add('192.168.5');
 
   let found = false;
   let callbackCalled = false;
@@ -880,6 +905,7 @@ function connectBambuPrinter(printer) {
       if (found) {
         failCount = 0;
         console.log(`[${printer.name}] IP已更新为 ${printer.host}，正在重新连接...`);
+        saveDiscoveredIPs();
         connect();
       } else {
         status.error = '打印机离线，等待重试';
@@ -1112,6 +1138,7 @@ function discoverFlashForgeIP(printer, callback) {
   subnets.add('192.168.2');
   subnets.add('192.168.3');
   subnets.add('192.168.4');
+  subnets.add('192.168.5');
 
   const body = JSON.stringify({ serialNumber: printer.serial, checkCode: printer.checkCode });
   let found = false;
@@ -1155,6 +1182,7 @@ function discoverFlashForgeIP(printer, callback) {
               found = true;
               console.log(`[${printer.name}] 发现新IP: ${ip} (原: ${printer.host})`);
               printer.host = ip;
+              saveDiscoveredIPs();
               // 中止所有剩余请求
               for (const r of pendingReqs) { try { r.destroy(); } catch(e) {} }
               done(true);
@@ -1434,9 +1462,27 @@ function applyRemoteSnapshot(snap) {
   const localVer = data._snapshotUpdatedAt || 0;
   if (snap.version <= localVer) return; // 本地更新，跳过
   if (snap.inventory   !== undefined) data.inventory   = snap.inventory;
-  if (snap.stockInLogs !== undefined) data.stockInLogs = snap.stockInLogs;
+  if (snap.stockInLogs !== undefined) {
+    // 合并而非覆盖：保留本地新增的条目，合并远端条目
+    const localById = {};
+    for (const l of (data.stockInLogs || [])) { localById[l.id] = l; }
+    for (const rl of snap.stockInLogs) {
+      rl._syncedAt = Date.now();
+      localById[rl.id] = rl;
+    }
+    data.stockInLogs = Object.values(localById).sort((a, b) => b.id - a.id);
+  }
   if (snap.products    !== undefined) data.products    = snap.products;
-  if (snap.schedules   !== undefined) data.schedules   = snap.schedules;
+  if (snap.schedules   !== undefined) {
+    // 合并而非覆盖：保留本地新增的排期，合并远端排期
+    const localById = {};
+    for (const s of (data.schedules || [])) { localById[s.id] = s; }
+    for (const rs of snap.schedules) {
+      rs._syncedAt = Date.now();
+      localById[rs.id] = rs;
+    }
+    data.schedules = Object.values(localById).sort((a, b) => a.id - b.id);
+  }
   if (snap.materials   !== undefined) data.materials   = snap.materials;
   data._snapshotUpdatedAt = snap.version;
   saveData(data);
@@ -1489,8 +1535,8 @@ function mergeRemoteChanges(remoteChanges, remoteServerId) {
             if (diff < 15 * 60 * 1000 && li.productName && remoteItem.productName &&
                 li.productName.replace(/\.$/, '') === remoteItem.productName.replace(/\.$/, '')) return true;
           }
-          // 产品名完全一致且都没有 printStartTime（补录记录）
-          if (!li.printStartTime && !remoteItem.printStartTime &&
+          // 有一方没有 printStartTime（补录记录）且产品名一致，视为同一任务
+          if ((!li.printStartTime || !remoteItem.printStartTime) &&
               li.productName && remoteItem.productName &&
               li.productName === remoteItem.productName) return true;
           return false;
@@ -1542,6 +1588,8 @@ function mergeRemoteChanges(remoteChanges, remoteServerId) {
   }
 
   if (merged > 0) {
+    // 更新快照版本，使本机下次向对方推送时包含最新数据（防止旧快照覆盖新增记录）
+    data._snapshotUpdatedAt = Date.now();
     saveData(data);
   }
   return { merged, skipped };
@@ -1597,6 +1645,11 @@ async function doSync() {
     }
 
     const remoteData = pullRes.body;
+
+    // 2. PUSH：必须在合并远端数据之前采集，避免把对方刚推来的数据再回传
+    const localChanges = getChangesSince(_syncLastTime);
+
+    // 3. 应用远端变更和快照
     let pullMerged = 0;
     if (remoteData.changes && Object.keys(remoteData.changes).length > 0) {
       const result = mergeRemoteChanges(remoteData.changes, remoteData.serverId);
@@ -1605,10 +1658,6 @@ async function doSync() {
         console.log(`[同步] 拉取并合并 ${pullMerged} 条变更`);
       }
     }
-    // 2. PUSH：推送本地变更到对方（在应用远端快照前采集，避免回传对方数据）
-    const localChanges = getChangesSince(_syncLastTime);
-
-    // 3. 应用远端快照（在采集本地变更后执行）
     if (remoteData.snapshot) {
       applyRemoteSnapshot(remoteData.snapshot);
     }
@@ -1645,6 +1694,24 @@ async function doSync() {
       }, statusPayload).catch(e => {
         console.warn('[同步] 推送打印机状态失败:', e.message);
       });
+    }
+
+    // 5. 从主机拉取打印机实时状态（仅从机执行，作为推送失败时的保底机制）
+    if (_role === 'slave') {
+      try {
+        const statusRes = await httpRequest({
+          hostname: _syncPeer.host,
+          port: _syncPeer.port || 3000,
+          path: '/api/printers',
+          method: 'GET',
+          headers: baseHeaders
+        });
+        if (statusRes.body && typeof statusRes.body === 'object') {
+          _remotePrinterStatus = statusRes.body;
+        }
+      } catch(e) {
+        console.warn('[同步] 拉取主机打印机状态失败:', e.message);
+      }
     }
 
     // 重置失败计数和间隔
@@ -1804,6 +1871,22 @@ const server = http.createServer((req, res) => {
                   if (!item._updatedAt && oldItem._updatedAt) {
                     item._updatedAt = oldItem._updatedAt;
                   }
+                  // 保护服务端自动记录字段：printEndTime/printStartTime/_gcodeFile/autoRecord
+                  // 这些字段仅由服务端 checkPrinterTransitions 设置，前端推送的旧数据不应覆盖
+                  if (oldItem.autoRecord) {
+                    if (oldItem.printEndTime && !item.printEndTime) {
+                      item.printEndTime = oldItem.printEndTime;
+                    }
+                    if (oldItem.printStartTime && !item.printStartTime) {
+                      item.printStartTime = oldItem.printStartTime;
+                    }
+                    if (oldItem._gcodeFile && !item._gcodeFile) {
+                      item._gcodeFile = oldItem._gcodeFile;
+                    }
+                    if (!item.autoRecord) {
+                      item.autoRecord = true;
+                    }
+                  }
                   // 检查内容是否变化（忽略内部字段）
                   const changed = ['productName','material','weight','qty','time','price','remark','status','machine'].some(
                     k => JSON.stringify(item[k]) !== JSON.stringify(oldItem[k])
@@ -1839,6 +1922,29 @@ const server = http.createServer((req, res) => {
           for (const dateStr of Object.keys(_cachedData.records)) {
             if (!data.records[dateStr]) {
               data.records[dateStr] = _cachedData.records[dateStr];
+            }
+          }
+        }
+        // 保护快照数组（schedules/stockInLogs/products/materials）：
+        // 前端加载后由同步新增的条目不应被前端旧数据覆盖
+        const frontendLoadTime = data._version || 0;
+        if (_cachedData && frontendLoadTime) {
+          // schedules：保留前端加载后由同步新增的排期
+          if (_cachedData.schedules && Array.isArray(data.schedules)) {
+            const frontIds = new Set(data.schedules.map(s => s.id));
+            for (const cs of _cachedData.schedules) {
+              if (!frontIds.has(cs.id) && cs._syncedAt && cs._syncedAt > frontendLoadTime) {
+                data.schedules.push(cs);
+              }
+            }
+          }
+          // stockInLogs：保留前端加载后由同步新增的入库记录
+          if (_cachedData.stockInLogs && Array.isArray(data.stockInLogs)) {
+            const frontLogIds = new Set(data.stockInLogs.map(l => l.id));
+            for (const cl of _cachedData.stockInLogs) {
+              if (!frontLogIds.has(cl.id) && cl._syncedAt && cl._syncedAt > frontendLoadTime) {
+                data.stockInLogs.push(cl);
+              }
             }
           }
         }
