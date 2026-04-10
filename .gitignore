@@ -1,0 +1,9 @@
+config.json
+data.json
+data.json.tmp
+data.json.bak.*
+data.backup.*.json
+server.log
+sync-state.json
+Untitled-1.txt
+node_modules/
